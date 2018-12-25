@@ -716,9 +716,10 @@ render_last_buffer (GstWaylandSink * self, gboolean redraw)
   self->callback = callback;
   wl_callback_add_listener (callback, &frame_callback_listener, self);
 
-  if (G_UNLIKELY (self->video_info_changed && !redraw)) {
+  if (G_UNLIKELY ((self->video_info_changed && !redraw) || self->resend_info)) {
     info = &self->video_info;
     self->video_info_changed = FALSE;
+    self->resend_info = FALSE;
   }
   gst_wl_window_render (self->window, wlbuffer, info);
 }
@@ -990,17 +991,20 @@ gst_wayland_sink_set_window_handle (GstVideoOverlay * overlay, guintptr handle)
 
   g_return_if_fail (self != NULL);
 
-  if (self->window != NULL) {
-    GST_WARNING_OBJECT (self, "changing window handle is not supported");
+  if (self->window_handle == handle)
     return;
-  }
+
+  self->window_handle = handle;
 
   g_mutex_lock (&self->render_lock);
 
+  if (self->window != NULL) {
+    GST_WARNING_OBJECT (self, "changing window handle is dangerous");
+    g_clear_object (&self->window);
+  }
+
   GST_DEBUG_OBJECT (self, "Setting window handle %" GST_PTR_FORMAT,
       (void *) handle);
-
-  g_clear_object (&self->window);
 
   if (handle) {
     if (G_LIKELY (gst_wayland_sink_find_display (self))) {
@@ -1016,6 +1020,12 @@ gst_wayland_sink_set_window_handle (GstVideoOverlay * overlay, guintptr handle)
             &self->render_lock);
         gst_wl_window_set_rotate_method (self->window,
             self->current_rotate_method);
+
+        if (self->last_buffer) {
+          /* Resend video info to force resize video surface */
+          self->resend_info = TRUE;
+          self->redraw_pending = FALSE;
+        }
       }
     } else {
       GST_ERROR_OBJECT (self, "Failed to find display handle, "
