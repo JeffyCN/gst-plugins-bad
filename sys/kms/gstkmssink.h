@@ -109,6 +109,8 @@ struct _GstKMSSink {
   GstVideoMasteringDisplayInfo hdr_minfo;
   GstVideoContentLightLevel hdr_cll;
 #endif
+
+  guintptr window_handle;
 };
 
 struct _GstKMSSinkClass {
