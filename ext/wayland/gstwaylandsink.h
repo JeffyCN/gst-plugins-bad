@@ -70,6 +70,8 @@ struct _GstWaylandSink
   GstVideoOrientationMethod current_rotate_method;
 
   struct wl_callback *callback;
+
+  GstVideoRectangle render_rectangle;
 };
 
 struct _GstWaylandSinkClass
