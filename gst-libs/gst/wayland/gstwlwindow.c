@@ -24,6 +24,8 @@
 #include <config.h>
 #endif
 
+#include <stdlib.h>
+
 #include "gstwlwindow.h"
 
 #include "fullscreen-shell-unstable-v1-client-protocol.h"
@@ -399,6 +401,11 @@ gst_wl_window_new_in_surface (GstWlDisplay * display,
       wl_subcompositor_get_subsurface (gst_wl_display_get_subcompositor
       (display), priv->area_surface, parent);
   wl_subsurface_set_desync (priv->area_subsurface);
+
+  if (g_getenv ("WAYLANDSINK_PLACE_ABOVE"))
+    wl_subsurface_place_above (priv->area_subsurface, parent);
+  else
+    wl_subsurface_place_below (priv->area_subsurface, parent);
 
   wl_surface_commit (parent);
 
