@@ -193,6 +193,8 @@ gst_wayland_sink_init (GstWaylandSink * self)
 {
   g_mutex_init (&self->display_lock);
   g_mutex_init (&self->render_lock);
+
+  self->window_handle = 1;
 }
 
 static void
@@ -759,6 +761,12 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
     g_mutex_unlock (&self->render_lock);
     gst_video_overlay_prepare_window_handle (GST_VIDEO_OVERLAY (self));
     g_mutex_lock (&self->render_lock);
+
+    /* HACK: Defer window prepare when getting zero window handle */
+    if (!self->window_handle) {
+      GST_LOG_OBJECT (self, "buffer %p dropped (window not ready)", buffer);
+      goto done;
+    }
 
     if (!self->window) {
       /* if we were not provided a window, create one ourselves */
