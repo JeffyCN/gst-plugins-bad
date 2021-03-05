@@ -57,6 +57,7 @@ struct _GstWaylandSink
   GstVideoInfoDmaDrm drm_info;
   gboolean fullscreen;
   GstCaps *caps;
+  GstWlWindowLayer layer;
 
   gchar *display_name;
 
