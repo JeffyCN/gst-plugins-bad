@@ -63,6 +63,7 @@ enum
   PROP_FULLSCREEN,
   PROP_ROTATE_METHOD,
   PROP_DRM_DEVICE,
+  PROP_LAYER,
   PROP_LAST
 };
 
@@ -111,6 +112,24 @@ G_DEFINE_TYPE_WITH_CODE (GstWaylandSink, gst_wayland_sink, GST_TYPE_VIDEO_SINK,
         gst_wayland_sink_videooverlay_init));
 GST_ELEMENT_REGISTER_DEFINE (waylandsink, "waylandsink", GST_RANK_MARGINAL,
     GST_TYPE_WAYLAND_SINK);
+
+#define GST_TYPE_WL_WINDOW_LAYER (gst_wl_window_layer_get_type ())
+static GType
+gst_wl_window_layer_get_type (void)
+{
+  static GType layer = 0;
+
+  if (!layer) {
+    static const GEnumValue layers[] = {
+      {GST_WL_WINDOW_LAYER_TOP, "Top", "top"},
+      {GST_WL_WINDOW_LAYER_NORMAL, "Normal", "normal"},
+      {GST_WL_WINDOW_LAYER_BOTTOM, "Bottom", "bottom"},
+      {0, NULL, NULL}
+    };
+    layer = g_enum_register_static ("GstWlWindowLayer", layers);
+  }
+  return layer;
+}
 
 static void
 gst_wayland_sink_class_init (GstWaylandSinkClass * klass)
@@ -184,6 +203,11 @@ gst_wayland_sink_class_init (GstWaylandSinkClass * klass)
           NULL,
           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_CONSTRUCT_ONLY));
 
+  g_object_class_install_property (gobject_class, PROP_LAYER,
+      g_param_spec_enum ("layer", "Window layer",
+          "Wayland window layer",
+          GST_TYPE_WL_WINDOW_LAYER, GST_WL_WINDOW_LAYER_NORMAL,
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
  /**
   * waylandsink:render-rectangle:
@@ -201,6 +225,8 @@ gst_wayland_sink_init (GstWaylandSink * self)
 {
   g_mutex_init (&self->display_lock);
   g_mutex_init (&self->render_lock);
+
+  self->layer = GST_WL_WINDOW_LAYER_NORMAL;
 }
 
 static void
@@ -253,6 +279,18 @@ gst_wayland_sink_set_rotate_method (GstWaylandSink * self,
 }
 
 static void
+gst_wayland_sink_set_layer (GstWaylandSink * self, GstWlWindowLayer layer)
+{
+  if (layer == self->layer)
+    return;
+
+  g_mutex_lock (&self->render_lock);
+  self->layer = layer;
+  gst_wl_window_ensure_layer (self->window, layer);
+  g_mutex_unlock (&self->render_lock);
+}
+
+static void
 gst_wayland_sink_get_property (GObject * object,
     guint prop_id, GValue * value, GParamSpec * pspec)
 {
@@ -277,6 +315,11 @@ gst_wayland_sink_get_property (GObject * object,
     case PROP_DRM_DEVICE:
       GST_OBJECT_LOCK (self);
       g_value_set_string (value, self->drm_device);
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_LAYER:
+      GST_OBJECT_LOCK (self);
+      g_value_set_enum (value, self->layer);
       GST_OBJECT_UNLOCK (self);
       break;
     default:
@@ -309,6 +352,11 @@ gst_wayland_sink_set_property (GObject * object,
     case PROP_DRM_DEVICE:
       GST_OBJECT_LOCK (self);
       self->drm_device = g_value_dup_string (value);
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_LAYER:
+      GST_OBJECT_LOCK (self);
+      gst_wayland_sink_set_layer (self, g_value_get_enum (value));
       GST_OBJECT_UNLOCK (self);
       break;
     default:
@@ -884,8 +932,8 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
     if (!self->window) {
       /* if we were not provided a window, create one ourselves */
       self->window = gst_wl_window_new_toplevel (self->display,
-          &self->video_info, self->fullscreen, &self->render_lock,
-          &self->render_rectangle);
+          &self->video_info, self->fullscreen, self->layer,
+          &self->render_lock, &self->render_rectangle);
       g_signal_connect_object (self->window, "closed",
           G_CALLBACK (on_window_closed), self, 0);
       gst_wl_window_set_rotate_method (self->window,
