@@ -259,6 +259,43 @@ gst_wl_window_new_internal (GstWlDisplay * display, GMutex * render_lock)
   return self;
 }
 
+static void
+gst_wl_window_set_config (GstWlWindow * self, const char *config)
+{
+  GstWlWindowPrivate *priv;
+
+  /* TODO: support non-toplevel */
+  if (!self || !gst_wl_window_is_toplevel (self))
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+
+  /* HACK: set window config through title */
+  xdg_toplevel_set_title (priv->xdg_toplevel, config);
+}
+
+void
+gst_wl_window_ensure_layer (GstWlWindow * self, GstWlWindowLayer layer)
+{
+  char s[128] = "flags=";
+
+  switch (layer) {
+    case GST_WL_WINDOW_LAYER_TOP:
+      strcat (s, "stay-on-top|-stay-on-bottom");
+      break;
+    case GST_WL_WINDOW_LAYER_NORMAL:
+      strcat (s, "-stay-on-top|-stay-on-bottom");
+      break;
+    case GST_WL_WINDOW_LAYER_BOTTOM:
+      strcat (s, "-stay-on-top|stay-on-bottom");
+      break;
+    default:
+      return;
+  }
+
+  gst_wl_window_set_config (self, s);
+}
+
 void
 gst_wl_window_ensure_fullscreen (GstWlWindow * self, gboolean fullscreen)
 {
@@ -276,7 +313,7 @@ gst_wl_window_ensure_fullscreen (GstWlWindow * self, gboolean fullscreen)
 
 GstWlWindow *
 gst_wl_window_new_toplevel (GstWlDisplay * display, const GstVideoInfo * info,
-    gboolean fullscreen, GMutex * render_lock,
+    gboolean fullscreen, GstWlWindowLayer layer, GMutex * render_lock,
     GstVideoRectangle * render_rectangle)
 {
   GstWlWindow *self;
@@ -313,6 +350,7 @@ gst_wl_window_new_toplevel (GstWlDisplay * display, const GstVideoInfo * info,
         &xdg_toplevel_listener, self);
 
     gst_wl_window_ensure_fullscreen (self, fullscreen);
+    gst_wl_window_ensure_layer (self, layer);
 
     /* Finally, commit the xdg_surface state as toplevel */
     priv->configured = FALSE;
