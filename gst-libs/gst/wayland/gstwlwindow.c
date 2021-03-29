@@ -66,14 +66,16 @@ typedef struct _GstWlWindowPrivate
   /* the size of the video in the buffers */
   gint video_width, video_height;
 
-  /* video width scaled according to par */
-  gint scaled_width;
+  gint par_n;
+  gint par_d;
 
   enum wl_output_transform buffer_transform;
 
   /* when this is not set both the area_surface and the video_surface are not
    * visible and certain steps should be skipped */
   gboolean is_area_surface_mapped;
+
+  GstWlWindowFillMode fill_mode;
 } GstWlWindowPrivate;
 
 G_DEFINE_TYPE_WITH_CODE (GstWlWindow, gst_wl_window, G_TYPE_OBJECT,
@@ -260,6 +262,19 @@ gst_wl_window_new_internal (GstWlDisplay * display, GMutex * render_lock)
   return self;
 }
 
+void
+gst_wl_window_ensure_fill_mode (GstWlWindow * self,
+    GstWlWindowFillMode fill_mode)
+{
+  GstWlWindowPrivate *priv;
+
+  if (!self)
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+  priv->fill_mode = fill_mode;
+}
+
 static void
 gst_wl_window_set_config (GstWlWindow * self, const char *config)
 {
@@ -400,7 +415,22 @@ gst_wl_window_new_toplevel (GstWlDisplay * display, const GstVideoInfo * info,
     /* set the initial size to be the same as the reported video size */
     gint width =
         gst_util_uint64_scale_int_round (info->width, info->par_n, info->par_d);
-    gst_wl_window_set_render_rectangle (self, 0, 0, width, info->height, FALSE);
+    switch (priv->buffer_transform) {
+      case WL_OUTPUT_TRANSFORM_NORMAL:
+      case WL_OUTPUT_TRANSFORM_180:
+      case WL_OUTPUT_TRANSFORM_FLIPPED:
+      case WL_OUTPUT_TRANSFORM_FLIPPED_180:
+        gst_wl_window_set_render_rectangle (self, 0, 0,
+            width, info->height, FALSE);
+        break;
+      case WL_OUTPUT_TRANSFORM_90:
+      case WL_OUTPUT_TRANSFORM_270:
+      case WL_OUTPUT_TRANSFORM_FLIPPED_90:
+      case WL_OUTPUT_TRANSFORM_FLIPPED_270:
+        gst_wl_window_set_render_rectangle (self, 0, 0,
+            info->height, width, FALSE);
+        break;
+    }
   }
 
   return self;
@@ -494,21 +524,29 @@ gst_wl_window_resize_video_surface (GstWlWindow * self, gboolean commit)
   GstVideoRectangle src = { 0, };
   GstVideoRectangle dst = { 0, };
   GstVideoRectangle res;
+  gint64 video_x = 0, video_y = 0;
+  gint64 video_width = priv->video_width;
+  gint64 video_height = priv->video_height;
+  guint64 scaled_width =
+      gst_util_uint64_scale_int_round (video_width, priv->par_n, priv->par_d);
+  gboolean swapped = FALSE;
 
+  /* Use scaled size for centering */
   switch (priv->buffer_transform) {
     case WL_OUTPUT_TRANSFORM_NORMAL:
     case WL_OUTPUT_TRANSFORM_180:
     case WL_OUTPUT_TRANSFORM_FLIPPED:
     case WL_OUTPUT_TRANSFORM_FLIPPED_180:
-      src.w = priv->scaled_width;
-      src.h = priv->video_height;
+      src.w = scaled_width;
+      src.h = video_height;
       break;
     case WL_OUTPUT_TRANSFORM_90:
     case WL_OUTPUT_TRANSFORM_270:
     case WL_OUTPUT_TRANSFORM_FLIPPED_90:
     case WL_OUTPUT_TRANSFORM_FLIPPED_270:
-      src.w = priv->video_height;
-      src.h = priv->scaled_width;
+      src.w = video_height;
+      src.h = scaled_width;
+      swapped = TRUE;
       break;
   }
 
@@ -517,10 +555,51 @@ gst_wl_window_resize_video_surface (GstWlWindow * self, gboolean commit)
 
   /* center the video_subsurface inside area_subsurface */
   if (priv->video_viewport) {
-    gst_video_center_rect (&src, &dst, &res, TRUE);
-    wp_viewport_set_source (priv->video_viewport, wl_fixed_from_int (0),
-        wl_fixed_from_int (0), wl_fixed_from_int (priv->video_width),
-        wl_fixed_from_int (priv->video_height));
+    if (priv->fill_mode == GST_WL_WINDOW_STRETCH) {
+      res = dst;
+    } else if (priv->fill_mode == GST_WL_WINDOW_FIT) {
+      gst_video_center_rect (&src, &dst, &res, TRUE);
+    } else if (priv->fill_mode == GST_WL_WINDOW_CROP) {
+      gdouble src_ratio, dst_ratio;
+      gint new_width, new_height;
+
+      src_ratio = (gdouble) src.w / src.h;
+      dst_ratio = (gdouble) dst.w / dst.h;
+
+      if (src_ratio < dst_ratio)
+        src.h = src.w / dst_ratio;
+      else if (src_ratio > dst_ratio)
+        src.w = src.h * dst_ratio;
+
+      /* Calculate original video size from the scaled one */
+      if (!swapped) {
+        new_width =
+          gst_util_uint64_scale_int_round (src.w, priv->par_d, priv->par_n);
+        new_height = src.h;
+      } else {
+        new_width =
+          gst_util_uint64_scale_int_round (src.h, priv->par_d, priv->par_n);
+        new_height = src.w;
+      }
+
+      video_x += (video_width - new_width) / 2;
+      video_width = new_width;
+      video_y += (video_height - new_height) / 2;
+      video_height = new_height;
+
+      res = dst;
+    }
+
+    if (!swapped) {
+      wp_viewport_set_source (priv->video_viewport,
+          wl_fixed_from_int (video_x), wl_fixed_from_int (video_y),
+          wl_fixed_from_int (video_width), wl_fixed_from_int (video_height));
+    } else {
+      wp_viewport_set_source (priv->video_viewport,
+          wl_fixed_from_int (video_y), wl_fixed_from_int (video_x),
+          wl_fixed_from_int (video_height), wl_fixed_from_int (video_width));
+    }
+
     wp_viewport_set_destination (priv->video_viewport, res.w, res.h);
   } else {
     gst_video_center_rect (&src, &dst, &res, FALSE);
@@ -566,8 +645,8 @@ gst_wl_window_render (GstWlWindow * self, GstWlBuffer * buffer,
   GstWlWindowPrivate *priv = gst_wl_window_get_instance_private (self);
 
   if (G_UNLIKELY (info)) {
-    priv->scaled_width =
-        gst_util_uint64_scale_int_round (info->width, info->par_n, info->par_d);
+    priv->par_n = info->par_n;
+    priv->par_d = info->par_d;
     priv->video_width = info->width;
     priv->video_height = info->height;
 
@@ -681,14 +760,14 @@ gst_wl_window_update_geometry (GstWlWindow * self)
   if (!priv->configured)
     return;
 
-  if (priv->scaled_width != 0) {
+  if (priv->par_n != 0) {
     wl_subsurface_set_sync (priv->video_subsurface);
     gst_wl_window_resize_video_surface (self, TRUE);
   }
 
   wl_surface_commit (priv->area_surface_wrapper);
 
-  if (priv->scaled_width != 0)
+  if (priv->par_n != 0)
     wl_subsurface_set_desync (priv->video_subsurface);
 }
 
