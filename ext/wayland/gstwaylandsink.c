@@ -65,8 +65,11 @@ enum
   PROP_DRM_DEVICE,
   PROP_LAYER,
   PROP_ALPHA,
+  PROP_FILL_MODE,
   PROP_LAST
 };
+
+static GstWlWindowFillMode DEFAULT_FILL_MODE = GST_WL_WINDOW_FIT;
 
 GST_DEBUG_CATEGORY (gstwayland_debug);
 #define GST_CAT_DEFAULT gstwayland_debug
@@ -130,6 +133,24 @@ gst_wl_window_layer_get_type (void)
     layer = g_enum_register_static ("GstWlWindowLayer", layers);
   }
   return layer;
+}
+
+#define GST_TYPE_WL_WINDOW_FILL_MODE (gst_wl_window_fill_mode_get_type ())
+static GType
+gst_wl_window_fill_mode_get_type (void)
+{
+  static GType mode = 0;
+
+  if (!mode) {
+    static const GEnumValue modes[] = {
+      {GST_WL_WINDOW_STRETCH, "Ignore aspect ratio", "stretch"},
+      {GST_WL_WINDOW_FIT, "Keep aspect ratio", "fit"},
+      {GST_WL_WINDOW_CROP, "Keep aspect ratio by expanding", "crop"},
+      {0, NULL, NULL}
+    };
+    mode = g_enum_register_static ("GstWlWindowFillMode", modes);
+  }
+  return mode;
 }
 
 static void
@@ -215,6 +236,15 @@ gst_wayland_sink_class_init (GstWaylandSinkClass * klass)
           "Wayland window alpha", 0.0, 1.0, 1.0,
           G_PARAM_READWRITE | GST_PARAM_CONTROLLABLE | G_PARAM_STATIC_STRINGS));
 
+  if (g_getenv ("WAYLANDSINK_STRETCH"))
+    DEFAULT_FILL_MODE = GST_WL_WINDOW_STRETCH;
+
+  g_object_class_install_property (gobject_class, PROP_FILL_MODE,
+      g_param_spec_enum ("fill-mode", "Window fill mode",
+          "Wayland window fill mode",
+          GST_TYPE_WL_WINDOW_FILL_MODE, DEFAULT_FILL_MODE,
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+
  /**
   * waylandsink:render-rectangle:
   *
@@ -234,6 +264,7 @@ gst_wayland_sink_init (GstWaylandSink * self)
 
   self->layer = GST_WL_WINDOW_LAYER_NORMAL;
   self->alpha = 1.0;
+  self->fill_mode = DEFAULT_FILL_MODE;
 }
 
 static void
@@ -310,6 +341,19 @@ gst_wayland_sink_set_alpha (GstWaylandSink * self, gdouble alpha)
 }
 
 static void
+gst_wayland_sink_set_fill_mode (GstWaylandSink * self,
+    GstWlWindowFillMode fill_mode)
+{
+  if (fill_mode == self->fill_mode)
+    return;
+
+  g_mutex_lock (&self->render_lock);
+  self->fill_mode = fill_mode;
+  gst_wl_window_ensure_fill_mode (self->window, fill_mode);
+  g_mutex_unlock (&self->render_lock);
+}
+
+static void
 gst_wayland_sink_get_property (GObject * object,
     guint prop_id, GValue * value, GParamSpec * pspec)
 {
@@ -344,6 +388,11 @@ gst_wayland_sink_get_property (GObject * object,
     case PROP_ALPHA:
       GST_OBJECT_LOCK (self);
       g_value_set_double (value, self->alpha);
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_FILL_MODE:
+      GST_OBJECT_LOCK (self);
+      g_value_set_enum (value, self->fill_mode);
       GST_OBJECT_UNLOCK (self);
       break;
     default:
@@ -386,6 +435,11 @@ gst_wayland_sink_set_property (GObject * object,
     case PROP_ALPHA:
       GST_OBJECT_LOCK (self);
       gst_wayland_sink_set_alpha (self, g_value_get_double (value));
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_FILL_MODE:
+      GST_OBJECT_LOCK (self);
+      gst_wayland_sink_set_fill_mode (self, g_value_get_enum (value));
       GST_OBJECT_UNLOCK (self);
       break;
     default:
@@ -939,6 +993,7 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
       gst_wl_window_set_rotate_method (self->window,
           self->current_rotate_method);
       gst_wl_window_ensure_alpha (self->window, self->alpha);
+      gst_wl_window_ensure_fill_mode (self->window, self->fill_mode);
     }
   }
 
