@@ -59,6 +59,7 @@ struct _GstWaylandSink
   GstCaps *caps;
   GstWlWindowLayer layer;
   gdouble alpha;
+  GstWlWindowFillMode fill_mode;
 
   gchar *display_name;
 
