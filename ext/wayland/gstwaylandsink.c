@@ -254,6 +254,7 @@ gst_wayland_sink_init (GstWaylandSink * self)
 {
   g_mutex_init (&self->display_lock);
   g_mutex_init (&self->render_lock);
+  g_cond_init (&self->redraw_cond);
 
   self->window_handle = 1;
   self->layer = GST_WL_WINDOW_LAYER_NORMAL;
@@ -453,6 +454,7 @@ gst_wayland_sink_finalize (GObject * object)
 
   g_mutex_clear (&self->display_lock);
   g_mutex_clear (&self->render_lock);
+  g_cond_clear (&self->redraw_cond);
 
   G_OBJECT_CLASS (parent_class)->finalize (object);
 }
@@ -821,6 +823,7 @@ frame_redraw_callback (void *data, struct wl_callback *callback, uint32_t time)
 
   g_mutex_lock (&self->render_lock);
   self->redraw_pending = FALSE;
+  g_cond_signal (&self->redraw_cond);
 
   if (self->callback) {
     wl_callback_destroy (callback);
@@ -856,6 +859,11 @@ render_last_buffer (GstWaylandSink * self, gboolean redraw)
     self->resend_info = FALSE;
   }
   gst_wl_window_render (self->window, wlbuffer, info);
+
+  if (g_getenv ("WAYLANDSINK_SYNC_FRAME")) {
+    while (self->redraw_pending)
+      g_cond_wait (&self->redraw_cond, &self->render_lock);
+  }
 }
 
 static void
@@ -1063,6 +1071,7 @@ render:
 
   if (buffer != to_render)
     gst_buffer_unref (to_render);
+
   goto done;
 
 no_window_size:
