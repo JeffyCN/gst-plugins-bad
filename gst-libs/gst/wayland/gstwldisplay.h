@@ -36,6 +36,15 @@ struct _GstWlDisplay
 };
 
 GST_WL_API
+gboolean gst_wl_display_support_afbc (GstWlDisplay * self);
+
+GST_WL_API
+gboolean gst_wl_display_support_nv12_10le40 (GstWlDisplay * self);
+
+GST_WL_API
+gboolean gst_wl_display_support_nv16_10le40 (GstWlDisplay * self);
+
+GST_WL_API
 GstWlDisplay *gst_wl_display_new (const gchar * name, GError ** error);
 
 GST_WL_API
