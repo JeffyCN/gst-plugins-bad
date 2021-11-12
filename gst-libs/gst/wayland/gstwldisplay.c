@@ -22,6 +22,8 @@
 #include <config.h>
 #endif
 
+#include <drm_fourcc.h>
+
 #include "gstwldisplay.h"
 
 #include "fullscreen-shell-unstable-v1-client-protocol.h"
@@ -31,7 +33,6 @@
 #include "xdg-shell-client-protocol.h"
 
 #include <errno.h>
-#include <drm_fourcc.h>
 
 #define GST_CAT_DEFAULT gst_wl_display_debug
 GST_DEBUG_CATEGORY_STATIC (GST_CAT_DEFAULT);
@@ -275,11 +276,9 @@ gst_wl_display_check_format_for_shm (GstWlDisplay * self,
 
 gboolean
 gst_wl_display_check_format_for_dmabuf (GstWlDisplay * self,
-    const GstVideoInfoDmaDrm * drm_info)
+    const guint fourcc, const guint64 modifier)
 {
   GstWlDisplayPrivate *priv = gst_wl_display_get_instance_private (self);
-  guint64 modifier = drm_info->drm_modifier;
-  guint fourcc = drm_info->drm_fourcc;
   GArray *formats, *modifiers;
   guint i;
 

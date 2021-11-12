@@ -50,6 +50,10 @@ struct _GstWlWindow
 };
 
 GST_WL_API
+void gst_wl_window_ensure_crop (GstWlWindow * self,
+        gint x, gint y, gint w, gint h);
+
+GST_WL_API
 void gst_wl_window_ensure_fill_mode (GstWlWindow * self,
         GstWlWindowFillMode fill_mode);
 
