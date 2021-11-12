@@ -66,6 +66,9 @@ typedef struct _GstWlWindowPrivate
   /* the size of the video in the buffers */
   gint video_width, video_height;
 
+  gint crop_x, crop_y, crop_w, crop_h;
+  gboolean crop_dirty;
+
   gint par_n;
   gint par_d;
 
@@ -260,6 +263,29 @@ gst_wl_window_new_internal (GstWlDisplay * display, GMutex * render_lock)
   wl_region_destroy (region);
 
   return self;
+}
+
+void
+gst_wl_window_ensure_crop (GstWlWindow * self, gint x, gint y, gint w, gint h)
+{
+  GstWlWindowPrivate *priv;
+
+  if (!self)
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+
+  if (priv->crop_x == x && priv->crop_y == y &&
+      priv->crop_w == w && priv->crop_h == h)
+    return;
+
+  priv->crop_x = x;
+  priv->crop_y = y;
+  priv->crop_w = w;
+  priv->crop_h = h;
+  priv->crop_dirty = TRUE;
+
+  GST_LOG_OBJECT (self, "crop %dx%d-%dx%d", x, y, w, h);
 }
 
 void
@@ -527,9 +553,19 @@ gst_wl_window_resize_video_surface (GstWlWindow * self, gboolean commit)
   gint64 video_x = 0, video_y = 0;
   gint64 video_width = priv->video_width;
   gint64 video_height = priv->video_height;
-  guint64 scaled_width =
-      gst_util_uint64_scale_int_round (video_width, priv->par_n, priv->par_d);
+  guint64 scaled_width;
   gboolean swapped = FALSE;
+
+  if (priv->crop_w && priv->crop_h) {
+    video_x = priv->crop_x;
+    video_y = priv->crop_y;
+    video_width = priv->crop_w;
+    video_height = priv->crop_h;
+  }
+  priv->crop_dirty = FALSE;
+
+  scaled_width =
+      gst_util_uint64_scale_int_round (video_width, priv->par_n, priv->par_d);
 
   /* Use scaled size for centering */
   switch (priv->buffer_transform) {
@@ -537,6 +573,8 @@ gst_wl_window_resize_video_surface (GstWlWindow * self, gboolean commit)
     case WL_OUTPUT_TRANSFORM_180:
     case WL_OUTPUT_TRANSFORM_FLIPPED:
     case WL_OUTPUT_TRANSFORM_FLIPPED_180:
+      src.x = video_x;
+      src.y = video_y;
       src.w = scaled_width;
       src.h = video_height;
       break;
@@ -544,6 +582,8 @@ gst_wl_window_resize_video_surface (GstWlWindow * self, gboolean commit)
     case WL_OUTPUT_TRANSFORM_270:
     case WL_OUTPUT_TRANSFORM_FLIPPED_90:
     case WL_OUTPUT_TRANSFORM_FLIPPED_270:
+      src.x = video_y;
+      src.y = video_x;
       src.w = video_height;
       src.h = scaled_width;
       swapped = TRUE;
@@ -653,6 +693,8 @@ gst_wl_window_render (GstWlWindow * self, GstWlBuffer * buffer,
     wl_subsurface_set_sync (priv->video_subsurface);
     gst_wl_window_resize_video_surface (self, FALSE);
     gst_wl_window_set_opaque (self, info);
+  } else if (priv->crop_dirty) {
+    gst_wl_window_resize_video_surface (self, FALSE);
   }
 
   if (G_LIKELY (buffer)) {
