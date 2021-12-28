@@ -62,6 +62,7 @@ enum
   PROP_FULLSCREEN,
   PROP_ROTATE_METHOD,
   PROP_LAYER,
+  PROP_ALPHA,
   PROP_LAST
 };
 
@@ -202,6 +203,11 @@ gst_wayland_sink_class_init (GstWaylandSinkClass * klass)
           GST_TYPE_WL_WINDOW_LAYER, GST_WL_WINDOW_LAYER_NORMAL,
           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
+  g_object_class_install_property (gobject_class, PROP_ALPHA,
+      g_param_spec_double ("alpha", "Window alpha",
+          "Wayland window alpha", 0.0, 1.0, 1.0,
+          G_PARAM_READWRITE | GST_PARAM_CONTROLLABLE | G_PARAM_STATIC_STRINGS));
+
  /**
   * waylandsink:render-rectangle:
   *
@@ -221,6 +227,7 @@ gst_wayland_sink_init (GstWaylandSink * self)
 
   self->window_handle = 1;
   self->layer = GST_WL_WINDOW_LAYER_NORMAL;
+  self->alpha = 1.0;
 }
 
 static void
@@ -285,6 +292,18 @@ gst_wayland_sink_set_layer (GstWaylandSink * self, GstWlWindowLayer layer)
 }
 
 static void
+gst_wayland_sink_set_alpha (GstWaylandSink * self, gdouble alpha)
+{
+  if (alpha == self->alpha)
+    return;
+
+  g_mutex_lock (&self->render_lock);
+  self->alpha = alpha;
+  gst_wl_window_ensure_alpha (self->window, alpha);
+  g_mutex_unlock (&self->render_lock);
+}
+
+static void
 gst_wayland_sink_get_property (GObject * object,
     guint prop_id, GValue * value, GParamSpec * pspec)
 {
@@ -309,6 +328,11 @@ gst_wayland_sink_get_property (GObject * object,
     case PROP_LAYER:
       GST_OBJECT_LOCK (self);
       g_value_set_enum (value, self->layer);
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_ALPHA:
+      GST_OBJECT_LOCK (self);
+      g_value_set_double (value, self->alpha);
       GST_OBJECT_UNLOCK (self);
       break;
     default:
@@ -341,6 +365,11 @@ gst_wayland_sink_set_property (GObject * object,
     case PROP_LAYER:
       GST_OBJECT_LOCK (self);
       gst_wayland_sink_set_layer (self, g_value_get_enum (value));
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_ALPHA:
+      GST_OBJECT_LOCK (self);
+      gst_wayland_sink_set_alpha (self, g_value_get_double (value));
       GST_OBJECT_UNLOCK (self);
       break;
     default:
@@ -825,6 +854,7 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
           G_CALLBACK (on_window_closed), self, 0);
       gst_wl_window_set_rotate_method (self->window,
           self->current_rotate_method);
+      gst_wl_window_ensure_alpha (self->window, self->alpha);
     }
   }
 
@@ -1083,6 +1113,7 @@ gst_wayland_sink_set_window_handle (GstVideoOverlay * overlay, guintptr handle)
             &self->render_lock);
         gst_wl_window_set_rotate_method (self->window,
             self->current_rotate_method);
+        gst_wl_window_ensure_alpha (self->window, self->alpha);
 
         if (self->last_buffer) {
           /* Resend video info to force resize video surface */
