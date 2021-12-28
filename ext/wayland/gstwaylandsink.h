@@ -58,6 +58,7 @@ struct _GstWaylandSink
   gboolean fullscreen;
   GstCaps *caps;
   GstWlWindowLayer layer;
+  gdouble alpha;
 
   gchar *display_name;
 
