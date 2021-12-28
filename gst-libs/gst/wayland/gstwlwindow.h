@@ -43,6 +43,9 @@ struct _GstWlWindow
 };
 
 GST_WL_API
+void gst_wl_window_ensure_alpha (GstWlWindow * self, gdouble alpha);
+
+GST_WL_API
 void gst_wl_window_ensure_layer (GstWlWindow * self,
         GstWlWindowLayer layer);
 
