@@ -472,6 +472,7 @@ gst_kms_allocator_dmabuf_import (GstAllocator * allocator, gint * prime_fds,
   GstMemory *mem;
   gint i, j, ret;
   guint32 gem_handle[4] = { 0, };
+  guint32 handle = 0;
 
   g_return_val_if_fail (n_planes <= GST_VIDEO_MAX_PLANES, FALSE);
 
@@ -506,6 +507,11 @@ done:
     }
     if (j < i)
       continue;
+
+    if (handle == arg.handle)
+      break;
+
+    handle = arg.handle;
 
     err = drmIoctl (alloc->priv->fd, DRM_IOCTL_GEM_CLOSE, &arg);
     if (err)
