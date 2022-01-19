@@ -112,6 +112,8 @@ struct _GstKMSSink {
 #endif
 
   guintptr window_handle;
+
+  gboolean keep_aspect;
 };
 
 struct _GstKMSSinkClass {
