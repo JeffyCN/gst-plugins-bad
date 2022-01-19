@@ -110,6 +110,8 @@ struct _GstKMSSink {
   GstVideoMasteringDisplayInfo hdr_minfo;
   GstVideoContentLightLevel hdr_cll;
 #endif
+
+  gboolean keep_aspect;
 };
 
 struct _GstKMSSinkClass {
