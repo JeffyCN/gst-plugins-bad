@@ -38,6 +38,10 @@ struct _GstWlDisplay
 };
 
 GST_WL_API
+void gst_wl_display_set_touch_surface (GstWlDisplay * self,
+    struct wl_surface *touch_surface);
+
+GST_WL_API
 GstWlDisplay *gst_wl_display_new (const gchar * name, GError ** error);
 
 GST_WL_API
