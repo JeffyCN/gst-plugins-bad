@@ -100,6 +100,19 @@ static void gst_wl_window_finalize (GObject * gobject);
 
 static void gst_wl_window_update_borders (GstWlWindow * self);
 
+void
+gst_wl_window_toplevel_move (GstWlWindow * self,
+    struct wl_seat *seat, uint32_t serial)
+{
+  GstWlWindowPrivate *priv;
+
+  if (!gst_wl_window_is_toplevel (self))
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+  xdg_toplevel_move (priv->xdg_toplevel, seat, serial);
+}
+
 static void
 handle_xdg_toplevel_close (void *data, struct xdg_toplevel *xdg_toplevel)
 {
@@ -233,6 +246,8 @@ gst_wl_window_new_internal (GstWlDisplay * display, GMutex * render_lock)
   compositor = gst_wl_display_get_compositor (display);
   priv->area_surface = wl_compositor_create_surface (compositor);
   priv->video_surface = wl_compositor_create_surface (compositor);
+
+  gst_wl_display_set_touch_surface (display, priv->area_surface);
 
   priv->area_surface_wrapper = wl_proxy_create_wrapper (priv->area_surface);
   priv->video_surface_wrapper = wl_proxy_create_wrapper (priv->video_surface);
@@ -374,6 +389,8 @@ gst_wl_window_new_toplevel (GstWlDisplay * display, const GstVideoInfo * info,
 
   self = gst_wl_window_new_internal (display, render_lock);
   priv = gst_wl_window_get_instance_private (self);
+
+  wl_surface_set_user_data (priv->area_surface, self);
 
   xdg_wm_base = gst_wl_display_get_xdg_wm_base (display);
   fullscreen_shell = gst_wl_display_get_fullscreen_shell_v1 (display);
