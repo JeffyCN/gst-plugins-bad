@@ -1056,6 +1056,10 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
   if (vmeta) {
     gint i;
 
+    /* prefer the padded width/height from vmeta */
+    self->video_info.width = vmeta->width;
+    self->video_info.height = vmeta->height;
+
     for (i = 0; i < vmeta->n_planes; i++) {
       self->video_info.offset[i] = vmeta->offset[i];
       self->video_info.stride[i] = vmeta->stride[i];
