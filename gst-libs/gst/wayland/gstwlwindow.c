@@ -683,7 +683,18 @@ gst_wl_window_resize_video_surface (GstWlWindow * self, gboolean commit)
 
     wp_viewport_set_destination (priv->video_viewport, res.w, res.h);
   } else {
-    gst_video_center_rect (&src, &dst, &res, FALSE);
+    if (priv->fill_mode == GST_WL_WINDOW_STRETCH) {
+      res = dst;
+    } else {
+      if (priv->fill_mode == GST_WL_WINDOW_CROP)
+        GST_WARNING ("The compositor doesn't support crop mode (no viewport)!");
+
+      gst_video_center_rect (&src, &dst, &res, TRUE);
+    }
+
+    /* HACK: Use custom API for scaling */
+    wl_subsurface_set_position (priv->video_subsurface,
+        res.w << 16 | res.x, res.h << 16 | res.y);
   }
 
   wl_subsurface_set_position (priv->video_subsurface, res.x, res.y);
