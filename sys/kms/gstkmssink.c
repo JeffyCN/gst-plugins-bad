@@ -206,31 +206,88 @@ kms_open (gchar ** driver)
   return fd;
 }
 
-static drmModePlane *
-find_plane_for_crtc (int fd, drmModeRes * res, drmModePlaneRes * pres,
-    int crtc_id)
+static int
+drm_plane_get_type (int fd, drmModePlane * plane)
 {
-  drmModePlane *plane;
-  int i, pipe;
+  drmModeObjectPropertiesPtr props;
+  drmModePropertyPtr prop;
+  int i, type = -1;
 
-  plane = NULL;
-  pipe = -1;
-  for (i = 0; i < res->count_crtcs; i++) {
-    if (crtc_id == res->crtcs[i]) {
-      pipe = i;
-      break;
-    }
+  props = drmModeObjectGetProperties (fd, plane->plane_id,
+      DRM_MODE_OBJECT_PLANE);
+  if (!props)
+    return -1;
+
+  for (i = 0; i < props->count_props; i++) {
+    prop = drmModeGetProperty (fd, props->props[i]);
+    if (prop && !strcmp (prop->name, "type"))
+      type = props->prop_values[i];
+    drmModeFreeProperty (prop);
   }
 
-  if (pipe == -1)
-    return NULL;
+  drmModeFreeObjectProperties (props);
+  return type;
+}
+
+static gint32
+find_primary_plane_for_crtc (int fd, drmModeRes * res, drmModePlaneRes * pres,
+    guint32 pipe)
+{
+  drmModePlane *plane;
+  gint32 i, plane_type, plane_id, num_primary = 0;
 
   for (i = 0; i < pres->count_planes; i++) {
     plane = drmModeGetPlane (fd, pres->planes[i]);
-    if (plane->possible_crtcs & (1 << pipe))
-      return plane;
+    plane_type = drm_plane_get_type (fd, plane);
+    num_primary += plane_type == DRM_PLANE_TYPE_PRIMARY;
+
+    /**
+     * HACK: Assuming Nth primary plane is the primary plane for the Nth crtc.
+     * See:
+     * https://lore.kernel.org/dri-devel/20200807090706.GA2352366@phenom.ffwll.local/
+     */
+    if (plane->possible_crtcs & (1 << pipe) &&
+        plane_type == DRM_PLANE_TYPE_PRIMARY && pipe == num_primary - 1) {
+      plane_id = plane->plane_id;
+      drmModeFreePlane (plane);
+      return plane_id;
+    }
+
     drmModeFreePlane (plane);
   }
+
+  return 0;
+}
+
+static drmModePlane *
+find_plane_for_crtc (int fd, drmModeRes * res, drmModePlaneRes * pres,
+    guint32 pipe, guint32 preferred)
+{
+  drmModePlane *plane;
+  gint32 i, plane_type, fallback;
+
+  fallback = 0;
+  plane = NULL;
+
+  for (i = 0; i < pres->count_planes; i++) {
+    plane = drmModeGetPlane (fd, pres->planes[i]);
+    plane_type = drm_plane_get_type (fd, plane);
+
+    /* Check unused possible planes */
+    if (plane->possible_crtcs & (1 << pipe) && !plane->fb_id) {
+      if (plane->plane_id == preferred)
+        return plane;
+
+      if (!fallback && plane_type == DRM_PLANE_TYPE_OVERLAY) {
+        /* Fallback to the first unused overlay plane */
+        fallback = plane->plane_id;
+      }
+    }
+    drmModeFreePlane (plane);
+  }
+
+  if (fallback)
+    return drmModeGetPlane (fd, fallback);
 
   return NULL;
 }
@@ -343,6 +400,25 @@ find_first_used_connector (int fd, drmModeRes * res)
 }
 
 static drmModeConnector *
+find_first_available_connector (int fd, drmModeRes * res)
+{
+  int i;
+  drmModeConnector *conn;
+
+  conn = NULL;
+  for (i = 0; i < res->count_connectors; i++) {
+    conn = drmModeGetConnector (fd, res->connectors[i]);
+    if (conn) {
+      if (conn->connection == DRM_MODE_CONNECTED)
+        return conn;
+      drmModeFreeConnector (conn);
+    }
+  }
+
+  return NULL;
+}
+
+static drmModeConnector *
 find_main_monitor (int fd, drmModeRes * res)
 {
   /* Find the LVDS and eDP connectors: those are the main screens. */
@@ -359,6 +435,10 @@ find_main_monitor (int fd, drmModeRes * res)
   /* if we didn't find a connector, grab the first one in use */
   if (!conn)
     conn = find_first_used_connector (fd, res);
+
+  /* if no connector is used, grab the first available one */
+  if (!conn)
+    conn = find_first_available_connector (fd, res);
 
   /* if no connector is used, grab the first one */
   if (!conn)
@@ -901,11 +981,9 @@ gst_kms_sink_start (GstBaseSink * bsink)
   drmModeCrtc *crtc;
   drmModePlaneRes *pres;
   drmModePlane *plane;
-  gboolean universal_planes;
   gboolean ret;
 
   self = GST_KMS_SINK (bsink);
-  universal_planes = FALSE;
   ret = FALSE;
   res = NULL;
   conn = NULL;
@@ -935,42 +1013,47 @@ gst_kms_sink_start (GstBaseSink * bsink)
   if (!conn)
     goto connector_failed;
 
+  self->conn_id = conn->connector_id;
+
   crtc = find_crtc_for_connector (self->fd, res, conn, &self->pipe);
   if (!crtc)
     goto crtc_failed;
 
+  self->crtc_id = crtc->crtc_id;
+
   if (!crtc->mode_valid || self->modesetting_enabled) {
     GST_DEBUG_OBJECT (self, "enabling modesetting");
     self->modesetting_enabled = TRUE;
-    universal_planes = TRUE;
   }
 
   if (crtc->mode_valid && self->modesetting_enabled && self->restore_crtc) {
     self->saved_crtc = (drmModeCrtc *) crtc;
   }
 
-retry_find_plane:
-  if (universal_planes &&
-      drmSetClientCap (self->fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
+  if (drmSetClientCap (self->fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
     goto set_cap_failed;
 
   pres = drmModeGetPlaneResources (self->fd);
   if (!pres)
     goto plane_resources_failed;
 
+  self->primary_plane_id =
+      find_primary_plane_for_crtc (self->fd, res, pres, self->pipe);
+  if (self->primary_plane_id <= 0)
+    goto plane_failed;
+
   if (self->plane_id == -1)
-    plane = find_plane_for_crtc (self->fd, res, pres, crtc->crtc_id);
+    plane = find_plane_for_crtc (self->fd, res, pres, self->pipe,
+        self->modesetting_enabled ? self->primary_plane_id : 0);
   else
     plane = drmModeGetPlane (self->fd, self->plane_id);
   if (!plane)
     goto plane_failed;
 
+  self->plane_id = plane->plane_id;
+
   if (!ensure_allowed_caps (self, conn, plane, res))
     goto allowed_caps_failed;
-
-  self->conn_id = conn->connector_id;
-  self->crtc_id = crtc->crtc_id;
-  self->plane_id = plane->plane_id;
 
   gst_kms_sink_configure_plane_zpos (self, FALSE);
 
@@ -1078,14 +1161,9 @@ plane_resources_failed:
 
 plane_failed:
   {
-    if (universal_planes) {
-      GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS,
-          ("Could not find a plane for crtc"), (NULL));
-      goto bail;
-    } else {
-      universal_planes = TRUE;
-      goto retry_find_plane;
-    }
+    GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS,
+        ("Could not find a plane for crtc"), (NULL));
+    goto bail;
   }
 
 allowed_caps_failed:
