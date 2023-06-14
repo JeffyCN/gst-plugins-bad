@@ -56,7 +56,7 @@ struct _GstWaylandSink
   GstWlDisplay *display;
   GstWlWindow *window;
   GstBufferPool *pool;
-  gboolean use_dmabuf;
+  gboolean force_dmabuf;
   guintptr window_handle;
 
   gboolean video_info_changed;
