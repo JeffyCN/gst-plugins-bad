@@ -253,6 +253,8 @@ gst_wayland_sink_class_init (GstWaylandSinkClass * klass)
 static void
 gst_wayland_sink_init (GstWaylandSink * self)
 {
+  const gchar *env;
+
   g_mutex_init (&self->display_lock);
   g_mutex_init (&self->render_lock);
   g_cond_init (&self->redraw_cond);
@@ -261,6 +263,10 @@ gst_wayland_sink_init (GstWaylandSink * self)
   self->layer = GST_WL_WINDOW_LAYER_NORMAL;
   self->alpha = 1.0;
   self->fill_mode = DEFAULT_FILL_MODE;
+
+  env = g_getenv ("WAYLANDSINK_FORCE_DMABUF");
+  if (env && !strcmp (env, "1"))
+    self->force_dmabuf = TRUE;
 }
 
 static void
@@ -654,9 +660,10 @@ gst_wayland_sink_fixup_caps (GstWaylandSink * self, GstCaps * caps)
   /* HACK: Allow nv12-10le40 nv16-10le40 and arm-afbc in main caps */
 
   if (gst_wl_display_support_nv12_10le40 (self->display)) {
-    tmp_caps = gst_caps_from_string (
-        GST_VIDEO_CAPS_MAKE_WITH_FEATURES (GST_CAPS_FEATURE_MEMORY_DMABUF,
-            "NV12_10LE40"));
+    tmp_caps = gst_caps_from_string (GST_VIDEO_CAPS_MAKE ("NV12_10LE40"));
+    if (!self->force_dmabuf)
+      gst_caps_set_features_simple (tmp_caps,
+          gst_caps_features_new_single (GST_CAPS_FEATURE_MEMORY_DMABUF));
 
     /* NV15(AFBC) */
     if (gst_wl_display_support_afbc (self->display)) {
@@ -690,18 +697,22 @@ gst_wayland_sink_fixup_caps (GstWaylandSink * self, GstCaps * caps)
   if (gst_wl_display_support_afbc (self->display)) {
     if (gst_wl_display_check_format_for_dmabuf (self->display,
             GST_VIDEO_FORMAT_NV12)) {
-      tmp_caps = gst_caps_from_string (
-          GST_VIDEO_CAPS_MAKE_WITH_FEATURES (GST_CAPS_FEATURE_MEMORY_DMABUF,
-              "NV12"));
+      tmp_caps = gst_caps_from_string (GST_VIDEO_CAPS_MAKE ("NV12"));
+      if (!self->force_dmabuf)
+        gst_caps_set_features_simple (tmp_caps,
+            gst_caps_features_new_single (GST_CAPS_FEATURE_MEMORY_DMABUF));
+
       gst_caps_set_simple (tmp_caps, "arm-afbc", G_TYPE_INT, 1, NULL);
       gst_caps_append (caps, tmp_caps);
     }
 
     if (gst_wl_display_check_format_for_dmabuf (self->display,
             GST_VIDEO_FORMAT_NV16)) {
-      tmp_caps = gst_caps_from_string (
-          GST_VIDEO_CAPS_MAKE_WITH_FEATURES (GST_CAPS_FEATURE_MEMORY_DMABUF,
-              "NV16"));
+      tmp_caps = gst_caps_from_string (GST_VIDEO_CAPS_MAKE ("NV16"));
+      if (!self->force_dmabuf)
+        gst_caps_set_features_simple (tmp_caps,
+            gst_caps_features_new_single (GST_CAPS_FEATURE_MEMORY_DMABUF));
+
       gst_caps_set_simple (tmp_caps, "arm-afbc", G_TYPE_INT, 1, NULL);
       gst_caps_append (caps, tmp_caps);
     }
@@ -839,6 +850,9 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
   use_dmabuf = gst_caps_features_contains (gst_caps_get_features (caps, 0),
       GST_CAPS_FEATURE_MEMORY_DMABUF);
 
+  if (self->force_dmabuf)
+    use_dmabuf = TRUE;
+
   /* validate the format base on the memory type. */
   if (use_dmabuf) {
     if (!gst_wl_display_check_format_for_dmabuf (self->display, format))
@@ -846,8 +860,6 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
   } else if (!gst_wl_display_check_format_for_shm (self->display, format)) {
     goto unsupported_format;
   }
-
-  self->use_dmabuf = use_dmabuf;
 
   return TRUE;
 
