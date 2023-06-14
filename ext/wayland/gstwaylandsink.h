@@ -61,6 +61,8 @@ struct _GstWaylandSink
   gdouble alpha;
   GstWlWindowFillMode fill_mode;
 
+  gboolean force_dmabuf;
+
   gchar *display_name;
 
   GMutex render_lock;
