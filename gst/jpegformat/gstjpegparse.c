@@ -830,11 +830,8 @@ gst_jpeg_parse_handle_frame (GstBaseParse * bparse, GstBaseParseFrame * frame,
             parse->state |= GST_JPEG_PARSER_STATE_GOT_SOF;
             parse->sof = marker - 0xc0;
           } else {
-            GST_ELEMENT_ERROR (parse, STREAM, FORMAT,
+            GST_ELEMENT_WARNING (parse, STREAM, FORMAT,
                 ("Duplicated or bad SOF marker"), (NULL));
-            gst_buffer_unmap (frame->buffer, &mapinfo);
-            gst_jpeg_parse_reset (parse);
-            return GST_FLOW_ERROR;
           }
         }
         break;
