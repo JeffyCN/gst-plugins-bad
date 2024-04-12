@@ -634,11 +634,15 @@ gst_kms_sink_video_overlay_init (GstVideoOverlayInterface * iface)
 static int
 kms_open (gchar ** driver)
 {
+#if 0
   static const char *drivers[] = { "i915", "radeon", "nouveau", "vmwgfx",
     "exynos", "amdgpu", "imx-drm", "imx-lcdif", "rockchip", "atmel-hlcdc",
     "msm", "xlnx", "vc4", "meson", "stm", "sun4i-drm", "mxsfb-drm", "tegra",
     "tidss", "xilinx_drm",      /* DEPRECATED. Replaced by xlnx */
   };
+#else
+  static const char *drivers[] = { "rockchip", };
+#endif
   int i, fd = -1;
 
   for (i = 0; i < G_N_ELEMENTS (drivers); i++) {
