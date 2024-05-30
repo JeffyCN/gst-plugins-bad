@@ -2469,13 +2469,6 @@ retry_set_plane:
     result.h = self->vdisplay;
   }
 
-  /* handle out of screen case */
-  if ((result.x + result.w) > self->hdisplay)
-    result.w = self->hdisplay - result.x;
-
-  if ((result.y + result.h) > self->vdisplay)
-    result.h = self->vdisplay - result.y;
-
   if (result.w <= 0 || result.h <= 0) {
     GST_WARNING_OBJECT (self, "video is out of display range");
     goto sync_frame;
