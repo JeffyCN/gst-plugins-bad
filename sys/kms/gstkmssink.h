@@ -131,6 +131,7 @@ struct _GstKMSSink {
   guintptr window_handle;
 
   gboolean keep_aspect;
+  gboolean force_ignore_aspect;
   gboolean fullscreen;
 
   GstKMSSyncMode sync_mode;
