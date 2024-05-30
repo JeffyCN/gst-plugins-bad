@@ -1834,7 +1834,7 @@ gst_kms_sink_calculate_display_ratio (GstKMSSink * self, GstVideoInfo * vinfo,
   video_par_n = GST_VIDEO_INFO_PAR_N (vinfo);
   video_par_d = GST_VIDEO_INFO_PAR_D (vinfo);
 
-  if (self->can_scale && self->keep_aspect) {
+  if (self->can_scale && self->keep_aspect && !self->force_ignore_aspect) {
     gst_video_calculate_device_ratio (self->hdisplay, self->vdisplay,
         self->mm_width, self->mm_height, &dpy_par_n, &dpy_par_d);
   } else {
@@ -2449,7 +2449,7 @@ retry_set_plane:
   result.x += self->render_rect.x;
   result.y += self->render_rect.y;
 
-  if (self->can_scale && !self->keep_aspect)
+  if (self->can_scale && (!self->keep_aspect || self->force_ignore_aspect))
     result = self->render_rect;
 
   /* Restore the real source size */
@@ -2852,12 +2852,16 @@ gst_kms_sink_init (GstKMSSink * sink)
   sink->plane_id = -1;
   sink->saved_zpos = -1;
   sink->can_scale = TRUE;
+  sink->force_ignore_aspect = FALSE;
   sink->keep_aspect = TRUE;
   sink->sync_mode = DEFAULT_SYNC_MODE;
   gst_poll_fd_init (&sink->pollfd);
   sink->poll = gst_poll_new (TRUE);
   gst_video_info_init (&sink->vinfo);
   sink->skip_vsync = FALSE;
+
+  if (g_getenv ("KMSSINK_IGNORE_ASPECT"))
+    sink->force_ignore_aspect = TRUE;
 
   if (g_getenv ("KMSSINK_DISABLE_VSYNC"))
     sink->skip_vsync = TRUE;
