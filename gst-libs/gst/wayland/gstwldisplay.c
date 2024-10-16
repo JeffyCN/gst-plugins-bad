@@ -211,6 +211,7 @@ dmabuf_modifier (void *data, struct zwp_linux_dmabuf_v1 *zwp_linux_dmabuf,
     GstVideoFormat gst_format = gst_wl_dmabuf_format_to_video_format (format);
     const guint32 fourcc = gst_video_dma_drm_fourcc_from_format (gst_format);
 
+#if 0
     /*
      * Ignore unsupported formats along with implicit modifiers. Implicit
      * modifiers have been source of garbled output for many many years and it
@@ -218,6 +219,13 @@ dmabuf_modifier (void *data, struct zwp_linux_dmabuf_v1 *zwp_linux_dmabuf,
      */
     if (fourcc == DRM_FORMAT_INVALID || modifier == DRM_FORMAT_MOD_INVALID)
       return;
+#else
+    if (fourcc == DRM_FORMAT_INVALID)
+      return;
+
+    if (modifier == DRM_FORMAT_MOD_INVALID)
+      modifier = DRM_FORMAT_MOD_LINEAR;
+#endif
 
     if (table_header == TRUE) {
       GST_INFO ("===== All DMA Formats With Modifiers =====");
