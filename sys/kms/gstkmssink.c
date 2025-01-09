@@ -1162,7 +1162,8 @@ check_afbc (GstKMSSink * self, drmModePlane * plane, guint32 drmfmt,
       if (!(mod->formats & (1 << (i - mod->offset))))
         continue;
 
-      if (mod->modifier == DRM_AFBC_MODIFIER)
+      if (mod->modifier == DRM_AFBC_MODIFIER ||
+          mod->modifier == DRM_RFBC_MODIFIER)
         *afbc = TRUE;
       else if (mod->modifier == DRM_FORMAT_MOD_LINEAR)
         *linear = TRUE;

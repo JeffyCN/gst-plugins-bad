@@ -475,8 +475,18 @@ gst_kms_allocator_add_fb (GstKMSAllocator * alloc, GstKMSMemory * kmsmem,
       ret = drmModeAddFB2WithModifiers (alloc->priv->fd, w, h, _fmt, _handles,
           _pitches, _offsets, _modifiers, &kmsmem->fb_id,
           DRM_MODE_FB_MODIFIERS);
+
+      /* Fallback to RFBC */
+      if (ret) {
+        _modifiers[0] = DRM_RFBC_MODIFIER;
+
+        ret = drmModeAddFB2WithModifiers (alloc->priv->fd, w, h, _fmt, _handles,
+            _pitches, _offsets, _modifiers, &kmsmem->fb_id,
+            DRM_MODE_FB_MODIFIERS);
+      }
     }
 
+    /* Old kernel, e.g. 4.4 */
     if (ret)
       ret = drmModeAddFB2WithModifiers (alloc->priv->fd, w, h, fmt, bo_handles,
           pitches, offsets, modifiers, &kmsmem->fb_id, DRM_MODE_FB_MODIFIERS);
