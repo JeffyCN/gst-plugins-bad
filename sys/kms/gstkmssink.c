@@ -58,6 +58,7 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "gstkmssink.h"
 #include "gstkmsutils.h"
@@ -972,6 +973,18 @@ configure_mode_setting (GstKMSSink * self, GstVideoInfo * vinfo, guint32 fb_id)
   drmModeModeInfo *mode, *preferred;
   GstKMSMemory *kmsmem;
   GstVideoInfo *info;
+  const gchar *env;
+  gchar buf[256];
+  gint connectors[2] = {0};
+
+  connectors[0] = self->conn_id;
+  snprintf(buf, sizeof(buf), "DRM_CONNECTOR_CLONE_%d", connectors[0]);
+  env = getenv(buf);
+  if (env) {
+    connectors[1] = atoi(env);
+    GST_INFO_OBJECT (self, "using connector %d as a clone of connector %d",
+        connectors[1], connectors[0]);
+  }
 
   ret = FALSE;
   conn = NULL;
@@ -1024,10 +1037,17 @@ retry_tmp:
 
 try_orig:
   err = drmModeSetCrtc (self->fd, self->crtc_id, fb_id, 0, 0,
-      (uint32_t *) & self->conn_id, 1, mode);
+      (uint32_t *) connectors, connectors[1] ? 2 : 1, mode);
   if (err) {
     if (!kmsmem)
       goto retry_tmp;
+
+    if (connectors[1]) {
+      GST_INFO_OBJECT (self, "unable to use cloned connector %d",
+          connectors[1]);
+      connectors[1] = 0;
+      goto retry_tmp;
+    }
 
     goto modesetting_failed;
   }
