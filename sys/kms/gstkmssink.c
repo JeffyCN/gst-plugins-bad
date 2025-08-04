@@ -1104,8 +1104,8 @@ no_disp_ratio:
 }
 
 static void
-check_afbc (GstKMSSink * self, drmModePlane * plane, guint32 drmfmt,
-    gboolean * linear, gboolean * afbc)
+check_fbc (GstKMSSink * self, drmModePlane * plane, guint32 drmfmt,
+    gboolean * linear, gboolean * afbc, gboolean * rfbc)
 {
   drmModeObjectPropertiesPtr props;
   drmModePropertyBlobPtr blob;
@@ -1117,7 +1117,7 @@ check_afbc (GstKMSSink * self, drmModePlane * plane, guint32 drmfmt,
   guint64 value = 0;
   gint i, j;
 
-  *linear = *afbc = FALSE;
+  *linear = *afbc = *rfbc = FALSE;
 
   res = drmModeGetResources (self->fd);
   if (!res)
@@ -1173,6 +1173,8 @@ check_afbc (GstKMSSink * self, drmModePlane * plane, guint32 drmfmt,
 
       if (mod->modifier == DRM_AFBC_MODIFIER)
         *afbc = TRUE;
+      else if (mod->modifier == DRM_RFBC_MODIFIER)
+        *rfbc = TRUE;
       else if (mod->modifier == DRM_FORMAT_MOD_LINEAR)
         *linear = TRUE;
     }
@@ -1214,9 +1216,9 @@ ensure_allowed_caps (GstKMSSink * self, drmModeConnector * conn,
       mode = &conn->modes[i];
 
     for (j = 0; j < plane->count_formats; j++) {
-      gboolean linear = FALSE, afbc = FALSE;
+      gboolean linear = FALSE, afbc = FALSE, rfbc = FALSE;
 
-      check_afbc (self, plane, plane->formats[j], &linear, &afbc);
+      check_fbc (self, plane, plane->formats[j], &linear, &afbc, &rfbc);
 
       if (plane->formats[j] == DRM_FORMAT_YUV420_8BIT)
         fmt = GST_VIDEO_FORMAT_NV12;
@@ -1257,13 +1259,18 @@ ensure_allowed_caps (GstKMSSink * self, drmModeConnector * conn,
         GstCaps *afbc_caps = gst_caps_copy (caps);
         gst_caps_set_simple (afbc_caps, "arm-afbc", G_TYPE_INT, 1, NULL);
 
-        if (linear)
-          gst_caps_append (caps, afbc_caps);
-        else
-          gst_caps_replace (&caps, afbc_caps);
+        tmp_caps = gst_caps_merge (tmp_caps, afbc_caps);
       }
 
-      tmp_caps = gst_caps_merge (tmp_caps, caps);
+      if (rfbc) {
+        GstCaps *rfbc_caps = gst_caps_copy (caps);
+        gst_caps_set_simple (rfbc_caps, "rfbc", G_TYPE_INT, 1, NULL);
+
+        tmp_caps = gst_caps_merge (tmp_caps, rfbc_caps);
+      }
+
+      if ((!afbc && !rfbc) || linear)
+        tmp_caps = gst_caps_merge (tmp_caps, caps);
     }
 
     out_caps = gst_caps_merge (out_caps, gst_caps_simplify (tmp_caps));
@@ -1911,13 +1918,19 @@ gst_kms_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
   if (!gst_video_info_from_caps (&vinfo, caps))
     goto invalid_format;
 
-  /* parse AFBC from caps */
+  /* parse FBC from caps */
   s = gst_caps_get_structure (caps, 0);
   if (gst_structure_get_int (s, "arm-afbc", &value)) {
     if (value)
       GST_VIDEO_INFO_SET_AFBC (&vinfo);
     else
       GST_VIDEO_INFO_UNSET_AFBC (&vinfo);
+  }
+  if (gst_structure_get_int (s, "rfbc", &value)) {
+    if (value)
+      GST_VIDEO_INFO_SET_RFBC (&vinfo);
+    else
+      GST_VIDEO_INFO_UNSET_RFBC (&vinfo);
   }
 
   self->vinfo = vinfo;
@@ -1998,7 +2011,9 @@ gst_kms_sink_propose_allocation (GstBaseSink * bsink, GstQuery * query)
 
   s = gst_caps_get_structure (caps, 0);
   if (gst_structure_get_int (s, "arm-afbc", &value) && value)
-    goto afbc_caps;
+    goto fbc_caps;
+  if (gst_structure_get_int (s, "rfbc", &value) && value)
+    goto fbc_caps;
 
   size = GST_VIDEO_INFO_SIZE (&vinfo);
 
@@ -2038,9 +2053,9 @@ invalid_caps:
     GST_DEBUG_OBJECT (bsink, "invalid caps specified");
     return FALSE;
   }
-afbc_caps:
+fbc_caps:
   {
-    GST_DEBUG_OBJECT (bsink, "no allocation for AFBC");
+    GST_DEBUG_OBJECT (bsink, "no allocation for FBC");
     return FALSE;
   }
 no_pool:
@@ -2300,8 +2315,8 @@ gst_kms_sink_copy_to_dumb_buffer (GstKMSSink * self, GstVideoInfo * vinfo,
   gboolean success;
   GstBuffer *buf = NULL;
 
-  if (GST_VIDEO_INFO_IS_AFBC (vinfo)) {
-    GST_ERROR_OBJECT (self, "unable to copy AFBC");
+  if (GST_VIDEO_INFO_IS_AFBC (vinfo) || GST_VIDEO_INFO_IS_RFBC (vinfo)) {
+    GST_ERROR_OBJECT (self, "unable to copy FBC");
     return NULL;
   }
 
@@ -2498,8 +2513,8 @@ retry_set_plane:
   gst_kms_push_hdr_infoframe (self, FALSE);
 #endif
 
-  if (GST_VIDEO_INFO_IS_AFBC (vinfo))
-    /* The AFBC's width should align to 4 */
+  if (GST_VIDEO_INFO_IS_AFBC (vinfo) || GST_VIDEO_INFO_IS_RFBC (vinfo))
+    /* The FBC's width should align to 4 */
     src.w &= ~3;
 
   /* to make sure it can be show when driver don't support scale */
