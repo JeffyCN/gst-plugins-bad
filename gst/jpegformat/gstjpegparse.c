@@ -1261,8 +1261,10 @@ gst_jpeg_parse_handle_frame (GstBaseParse * bparse, GstBaseParseFrame * frame,
         /* SOFn segments */
         if (marker >= GST_JPEG_MARKER_SOF_MIN &&
             marker <= GST_JPEG_MARKER_SOF_MAX) {
-          if (!valid_state (parse->state, GST_JPEG_PARSER_STATE_GOT_SOF)
-              && gst_jpeg_parse_sof (parse, &seg)) {
+          if (valid_state (parse->state, GST_JPEG_PARSER_STATE_GOT_SOF)) {
+            GST_ELEMENT_WARNING (parse, STREAM, FORMAT,
+                ("Invalid data"), ("Duplicated SOF marker"));
+          } else if (gst_jpeg_parse_sof (parse, &seg)) {
             gint8 sof;
 
             parse->state |= GST_JPEG_PARSER_STATE_GOT_SOF;
@@ -1273,7 +1275,7 @@ gst_jpeg_parse_handle_frame (GstBaseParse * bparse, GstBaseParseFrame * frame,
             }
           } else {
             GST_ELEMENT_ERROR (parse, STREAM, FORMAT,
-                ("Invalid data"), ("Duplicated or bad SOF marker"));
+                ("Invalid data"), ("Bad SOF marker"));
             gst_buffer_unmap (frame->buffer, &mapinfo);
             gst_jpeg_parse_reset (parse);
             return GST_FLOW_ERROR;
