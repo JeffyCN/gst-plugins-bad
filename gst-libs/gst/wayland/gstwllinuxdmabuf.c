@@ -141,6 +141,7 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
   } else {
     GST_ERROR_OBJECT (display, "GstVideoMeta is needed to carry DMABuf using "
         "'memory:DMABuf' caps feature.");
+    data.wbuf = NULL;
     goto out;
   }
 
@@ -183,19 +184,26 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
     }
   }
 
-  /* Request buffer creation */
-  zwp_linux_buffer_params_v1_add_listener (params, &params_listener, &data);
-  zwp_linux_buffer_params_v1_create (params, width, height, fourcc, flags);
+  if (zwp_linux_buffer_params_v1_get_version (params) >=
+      ZWP_LINUX_BUFFER_PARAMS_V1_CREATE_IMMED_SINCE_VERSION) {
+    data.wbuf = zwp_linux_buffer_params_v1_create_immed (params, width,
+        height, fourcc, flags);
+    zwp_linux_buffer_params_v1_destroy (params);
+  } else {
+    /* Request buffer creation asynchronously on older protocol versions */
+    zwp_linux_buffer_params_v1_add_listener (params, &params_listener, &data);
+    zwp_linux_buffer_params_v1_create (params, width, height, fourcc, flags);
 
-  /* Wait for the request answer */
-  wl_display_flush (gst_wl_display_get_display (display));
-  data.wbuf = (gpointer) 0x1;
-  timeout = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
-  while (data.wbuf == (gpointer) 0x1) {
-    if (!g_cond_wait_until (&data.cond, &data.lock, timeout)) {
-      GST_ERROR_OBJECT (mem->allocator, "zwp_linux_buffer_params_v1 time out");
-      zwp_linux_buffer_params_v1_destroy (params);
-      data.wbuf = NULL;
+    wl_display_flush (gst_wl_display_get_display (display));
+    data.wbuf = (gpointer) 0x1;
+    timeout = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
+    while (data.wbuf == (gpointer) 0x1) {
+      if (!g_cond_wait_until (&data.cond, &data.lock, timeout)) {
+        GST_ERROR_OBJECT (mem->allocator,
+            "zwp_linux_buffer_params_v1 time out");
+        zwp_linux_buffer_params_v1_destroy (params);
+        data.wbuf = NULL;
+      }
     }
   }
 
