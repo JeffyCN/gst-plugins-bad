@@ -498,6 +498,7 @@ gst_wayland_sink_finalize (GObject * object)
 
   g_free (self->display_name);
   g_free (self->drm_device);
+  g_free (self->drm_device_auto);
   g_free (self->fullscreen_output);
 
   g_mutex_clear (&self->display_lock);
@@ -884,12 +885,100 @@ gst_wayland_activate_shm_pool (GstWaylandSink * self)
   return TRUE;
 }
 
+/* Probe a DRM device for the dumb-buffer fallback.  Used only when the
+ * format cannot be served over wl_shm and the drm-device property was not
+ * set, so that formats the compositor will not take over wl_shm (for
+ * example 10-bit NV15 from a decoder) still reach the display through a
+ * dumb copy.  Never used for formats that wl_shm can serve: those keep
+ * their existing shm path. */
+static gint
+compare_drm_node_name (gconstpointer a, gconstpointer b)
+{
+  const gchar *sa = *(const gchar * const *) a;
+  const gchar *sb = *(const gchar * const *) b;
+  gboolean a_card = g_str_has_prefix (sa, "card");
+  gboolean b_card = g_str_has_prefix (sb, "card");
+
+  if (a_card != b_card)
+    return a_card ? -1 : 1;
+  return g_strcmp0 (sa, sb);
+}
+
+static const gchar *
+gst_wayland_sink_probe_drm_device (GstWaylandSink * self)
+{
+  GDir *dir;
+  GPtrArray *nodes;
+  const gchar *name;
+  guint i;
+
+  if (self->drm_device_auto)
+    return self->drm_device_auto;
+
+  dir = g_dir_open ("/dev/dri", 0, NULL);
+  if (!dir) {
+    GST_DEBUG_OBJECT (self, "failed to open /dev/dri for dumb fallback");
+    return NULL;
+  }
+
+  nodes = g_ptr_array_new_with_free_func (g_free);
+  while ((name = g_dir_read_name (dir)) != NULL) {
+    if (g_str_has_prefix (name, "card") || g_str_has_prefix (name, "renderD"))
+      g_ptr_array_add (nodes, g_strdup (name));
+  }
+  g_dir_close (dir);
+
+  g_ptr_array_sort (nodes, compare_drm_node_name);
+
+  for (i = 0; i < nodes->len; i++) {
+    gchar *path = g_build_filename ("/dev/dri", g_ptr_array_index (nodes, i),
+        NULL);
+    GstAllocator *alloc = gst_drm_dumb_allocator_new_with_device_path (path);
+
+    if (!alloc) {
+      g_free (path);
+      continue;
+    }
+
+    /* Only a device that can export the dumb buffer as a PRIME fd is
+     * usable: the compositor imports the buffer from that fd. */
+    if (!gst_drm_dumb_allocator_has_prime_export (alloc)) {
+      gst_object_unref (alloc);
+      g_free (path);
+      continue;
+    }
+
+    gst_object_unref (alloc);
+    self->drm_device_auto = path;
+    g_ptr_array_unref (nodes);
+    GST_INFO_OBJECT (self, "using %s for the dumb buffer fallback",
+        self->drm_device_auto);
+    return self->drm_device_auto;
+  }
+
+  g_ptr_array_unref (nodes);
+  GST_DEBUG_OBJECT (self, "no usable DRM device found for the dumb fallback");
+  return NULL;
+}
+
+/* The device to allocate dumb buffers from: the explicit property wins,
+ * otherwise a probed one. */
+static const gchar *
+gst_wayland_sink_get_drm_device (GstWaylandSink * self)
+{
+  if (self->drm_device)
+    return self->drm_device;
+
+  return gst_wayland_sink_probe_drm_device (self);
+}
+
 static gboolean
 gst_wayland_activate_drm_dumb_pool (GstWaylandSink * self)
 {
   GstAllocator *alloc;
+  const gchar *drm_device = gst_wayland_sink_get_drm_device (self);
 
-  if (!self->drm_device)
+  if (!drm_device)
     return FALSE;
 
   if (self->pool && gst_buffer_pool_is_active (self->pool)) {
@@ -907,7 +996,7 @@ gst_wayland_activate_drm_dumb_pool (GstWaylandSink * self)
       return TRUE;
   }
 
-  alloc = gst_drm_dumb_allocator_new_with_device_path (self->drm_device);
+  alloc = gst_drm_dumb_allocator_new_with_device_path (drm_device);
   if (!alloc)
     return FALSE;
 
@@ -922,6 +1011,7 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
 {
   GstWaylandSink *self = GST_WAYLAND_SINK (bsink);;
   gboolean use_dmabuf;
+  gboolean shm_supported = FALSE;
   guint i;
 
   GST_INFO_OBJECT (self, "set caps %" GST_PTR_FORMAT, caps);
@@ -1008,11 +1098,16 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
       goto unsupported_drm_format;
   } else if (!gst_wl_display_check_format_for_shm (self->display,
           &self->render_info)) {
-    /* Note: we still support dmabuf in this case, but formats must also be
-     * supported on SHM interface to ensure a fallback is possible as we are
-     * not guarantied we'll get dmabuf in the buffers. */
-    goto unsupported_format;
+    if (!gst_wl_display_check_format_for_dmabuf (self->display,
+            self->drm_info.drm_fourcc, self->drm_info.drm_modifier))
+      goto unsupported_format;
+    if (!gst_wayland_sink_get_drm_device (self))
+      goto no_dumb_device;
   }
+
+  shm_supported = gst_wl_display_check_format_for_shm (self->display,
+      &self->render_info);
+  self->caps_shm_supported = shm_supported;
 
   /* Will be used to create buffer pools */
   gst_caps_replace (&self->caps, caps);
@@ -1038,6 +1133,18 @@ unsupported_format:
     GST_ERROR_OBJECT (self, "Format %s is not available on the display",
         gst_video_format_to_string (GST_VIDEO_INFO_FORMAT
             (&self->render_info)));
+    return FALSE;
+  }
+no_dumb_device:
+  {
+    GST_ELEMENT_ERROR (self, CORE, NEGOTIATION,
+        ("Format %s is not supported by the display over wl_shm and no "
+            "DRM device is available for the dumb buffer fallback",
+            gst_video_format_to_string (GST_VIDEO_INFO_FORMAT
+                (&self->render_info))),
+        ("insert a videoconvert element to a format the compositor "
+            "supports over wl_shm, or set the drm-device property to a "
+            "usable DRM device (for example /dev/dri/card0)"));
     return FALSE;
   }
 }
@@ -1296,6 +1403,14 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
        * offloading the compositor from a copy helps maintaining a smoother
        * desktop.
        */
+
+      /* Keep the auto-probed device strictly for formats wl_shm can not
+       * serve.  For formats wl_shm does serve, the shm path is cheaper and
+       * was the only path before the device could be auto-probed, so do not
+       * reroute them.  An explicitly set drm-device keeps its old
+       * preference. */
+      if (!self->drm_device && self->caps_shm_supported)
+        goto handle_shm;
 
       if (!gst_wayland_activate_drm_dumb_pool (self)) {
         self->skip_dumb_buffer_copy = TRUE;

@@ -226,10 +226,52 @@ gst_wl_video_buffer_pool_get_options (GstBufferPool * pool)
   return options;
 }
 
+static gboolean
+gst_wl_video_buffer_pool_set_config (GstBufferPool * pool,
+    GstStructure * config)
+{
+  GstCaps *caps = NULL;
+  guint size = 0, min_buffers = 0, max_buffers = 0;
+  GstAllocator *allocator = NULL;
+
+  if (gst_buffer_pool_config_get_params (config, &caps, &size, &min_buffers,
+          &max_buffers) &&
+      gst_buffer_pool_config_get_allocator (config, &allocator, NULL) &&
+      allocator && GST_IS_DRM_DUMB_ALLOCATOR (allocator) && caps) {
+    GstVideoInfo vinfo;
+
+    if (gst_video_info_from_caps (&vinfo, caps) &&
+        gst_drm_dumb_allocator_has_prime_export (allocator)) {
+      GstVideoFormat format = GST_VIDEO_INFO_FORMAT (&vinfo);
+      guint32 drm_fourcc = gst_video_format_to_wl_dmabuf_format (format);
+
+      if (drm_fourcc) {
+        guint32 pitch = 0;
+        GstMemory *drm_mem = gst_drm_dumb_allocator_alloc (allocator,
+            drm_fourcc, GST_VIDEO_INFO_WIDTH (&vinfo),
+            GST_VIDEO_INFO_HEIGHT (&vinfo), &pitch);
+
+        if (drm_mem) {
+          gst_memory_unref (drm_mem);
+          gst_wl_update_video_info_from_pitch (&vinfo,
+              GST_VIDEO_INFO_N_PLANES (&vinfo), pitch);
+          if (GST_VIDEO_INFO_SIZE (&vinfo) > size) {
+            gst_buffer_pool_config_set_params (config, caps,
+                GST_VIDEO_INFO_SIZE (&vinfo), min_buffers, max_buffers);
+          }
+        }
+      }
+    }
+  }
+
+  return GST_BUFFER_POOL_CLASS (parent_class)->set_config (pool, config);
+}
+
 static void
 gst_wl_video_buffer_pool_class_init (GstWlVideoBufferPoolClass * klass)
 {
   GstBufferPoolClass *pool_class = GST_BUFFER_POOL_CLASS (klass);
+  pool_class->set_config = gst_wl_video_buffer_pool_set_config;
   pool_class->get_options = gst_wl_video_buffer_pool_get_options;
   pool_class->start = gst_wl_video_buffer_pool_start;
   pool_class->stop = gst_wl_video_buffer_pool_stop;

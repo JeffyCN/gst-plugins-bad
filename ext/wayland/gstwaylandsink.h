@@ -80,6 +80,13 @@ struct _GstWaylandSink
   GstVideoOrientationMethod current_rotate_method;
 
   gchar *drm_device;
+  /* Probed DRM device path, used only when drm_device is unset and the
+   * format can not be served over wl_shm. */
+  gchar *drm_device_auto;
+  /* Whether the negotiated caps can be served over wl_shm.  False means the
+   * dumb buffer fallback is the only path, so the auto-probed device may be
+   * used for it. */
+  gboolean caps_shm_supported;
   gboolean skip_dumb_buffer_copy;
   gboolean force_aspect_ratio;
 };
