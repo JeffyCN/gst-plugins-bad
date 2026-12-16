@@ -89,6 +89,7 @@ struct _GstKMSSink {
   GstBufferPool *pool;
   GstAllocator *allocator;
   GstVideoInfo last_vinfo;
+  guint64 last_drm_modifier;
   guint last_width;
   guint last_height;
   GstBuffer *last_buffer;

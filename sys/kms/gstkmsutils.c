@@ -46,6 +46,8 @@ static const struct
   /* 32bits/p RGB with Alpha */
   DEF_FMT (ARGB8888, BGRA),
   DEF_FMT (ABGR8888, RGBA),
+  DEF_FMT (BGRA8888, ARGB),
+  DEF_FMT (RGBA8888, ABGR),
 
   /* 16bits/c YUV 4:2:0 */
   DEF_FMT (P016, P016_LE),
@@ -69,6 +71,7 @@ static const struct
   DEF_FMT (YUV422, Y42B),
   DEF_FMT (NV61, NV61),
   DEF_FMT (NV16, NV16),
+  DEF_FMT (NV20, NV16_10LE40),
   DEF_FMT (UYVY, UYVY),
   DEF_FMT (YVYU, YVYU),
   DEF_FMT (YUYV, YUY2),
@@ -131,6 +134,8 @@ gst_drm_bpp_from_drm (guint32 drmfmt)
       break;
     case DRM_FORMAT_NV15:
     case DRM_FORMAT_P010:
+    case DRM_FORMAT_NV12_10:
+    case DRM_FORMAT_NV20:
       bpp = 10;
       break;
     case DRM_FORMAT_UYVY:
@@ -163,6 +168,8 @@ gst_drm_height_from_drm (guint32 drmfmt, guint32 height)
     case DRM_FORMAT_YVU420:
     case DRM_FORMAT_YUV422:
     case DRM_FORMAT_NV12:
+    case DRM_FORMAT_NV12_10:
+    case DRM_FORMAT_NV15:
     case DRM_FORMAT_NV21:
     case DRM_FORMAT_P010:
     case DRM_FORMAT_P016:
@@ -170,6 +177,7 @@ gst_drm_height_from_drm (guint32 drmfmt, guint32 height)
       break;
     case DRM_FORMAT_NV16:
     case DRM_FORMAT_NV61:
+    case DRM_FORMAT_NV20:
       ret = height * 2;
       break;
     case DRM_FORMAT_NV24:
