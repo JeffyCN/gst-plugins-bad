@@ -3732,6 +3732,13 @@ gst_ts_demux_push_pending_data (GstTSDemux * demux, TSDemuxStream * stream,
     }
 
     if (G_UNLIKELY (stream->pending_ts && !check_pending_buffers (demux))) {
+      if (((MpegTSBaseStream *) stream)->registration_id == DRF_ID_VC1) {
+        if (buffer)
+          gst_buffer_unref (buffer);
+        else
+          gst_buffer_list_unref (buffer_list);
+        goto beach;
+      }
       if (buffer) {
         PendingBuffer *pend;
         pend = g_new0 (PendingBuffer, 1);
