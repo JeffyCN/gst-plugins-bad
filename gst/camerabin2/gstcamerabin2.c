@@ -1500,6 +1500,32 @@ gst_camera_bin_audio_src_data_probe (GstPad * pad, GstPadProbeInfo * info,
  * Where 'correspondingbin' is the bin appropriate for
  * the camera source pad.
  */
+static void
+gst_camera_bin_set_default_filter (GstCameraBin2 * camera,
+    const gchar * env_name, GstElement ** target)
+{
+  const gchar *env;
+  GstElement *filter;
+  GError *err = NULL;
+
+  if (*target != NULL)
+    return;
+
+  env = g_getenv (env_name);
+  if (!env || !env[0])
+    return;
+
+  filter = gst_parse_bin_from_description (env, TRUE, &err);
+  if (!filter) {
+    GST_WARNING_OBJECT (camera, "Failed to parse %s '%s': %s",
+        env_name, env, err ? err->message : "unknown error");
+    g_clear_error (&err);
+    return;
+  }
+
+  *target = gst_object_ref_sink (filter);
+}
+
 static gboolean
 gst_camera_bin_create_elements (GstCameraBin2 * camera)
 {
@@ -1509,6 +1535,15 @@ gst_camera_bin_create_elements (GstCameraBin2 * camera)
   gboolean profile_switched = FALSE;
   const gchar *missing_element_name;
   gint encbin_flags = 0;
+
+  gst_camera_bin_set_default_filter (camera, "CAMERABIN2_PREVIEW_FILTER",
+      &camera->preview_filter);
+  gst_camera_bin_set_default_filter (camera, "CAMERABIN2_IMAGE_FILTER",
+      &camera->user_image_filter);
+  gst_camera_bin_set_default_filter (camera, "CAMERABIN2_VIDEO_FILTER",
+      &camera->user_video_filter);
+  gst_camera_bin_set_default_filter (camera, "CAMERABIN2_VIEWFINDER_FILTER",
+      &camera->user_viewfinder_filter);
 
   if (!camera->elements_created) {
     /* Check that elements created in _init were really created */
