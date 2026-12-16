@@ -168,6 +168,19 @@ gst_kms_populate_infoframe (struct hdr_output_metadata *pinfo_frame,
   pinfo_frame->hdmi_metadata_type1.white_point.y = p_hdr_minfo->white_point.y;
 }
 
+static gboolean
+gst_kms_env_is_true (const gchar * name)
+{
+  const gchar *env = g_getenv (name);
+
+  if (!env || !env[0])
+    return FALSE;
+  if (!g_strcmp0 (env, "0") || !g_ascii_strcasecmp (env, "false") ||
+      !g_ascii_strcasecmp (env, "no"))
+    return FALSE;
+  return TRUE;
+}
+
 static void
 gst_kms_push_hdr_infoframe (GstKMSSink * self, gboolean clear_it_out)
 {
@@ -1205,6 +1218,75 @@ gst_kms_sink_update_plane_properties (GstKMSSink * self)
   gst_kms_sink_update_properties (&iter, self->plane_props);
 }
 
+static void
+gst_kms_sink_configure_plane_zpos (GstKMSSink * self, gboolean restore)
+{
+  drmModeObjectPropertiesPtr props = NULL;
+  drmModePropertyPtr prop = NULL;
+  guint64 min, max, zpos;
+  const gchar *buf;
+  gint i;
+
+  if (self->plane_id <= 0)
+    return;
+
+  props = drmModeObjectGetProperties (self->fd, self->plane_id,
+      DRM_MODE_OBJECT_PLANE);
+  if (!props)
+    goto out;
+
+  for (i = 0; i < props->count_props; i++) {
+    prop = drmModeGetProperty (self->fd, props->props[i]);
+    if (prop && !g_ascii_strcasecmp (prop->name, "zpos"))
+      break;
+    drmModeFreeProperty (prop);
+    prop = NULL;
+  }
+
+  if (!prop || (prop->flags & DRM_MODE_PROP_IMMUTABLE) ||
+      prop->count_values < 2)
+    goto out;
+
+  min = prop->values[0];
+  max = prop->values[1];
+
+  if (restore) {
+    if (self->saved_zpos < 0)
+      goto out;
+
+    zpos = self->saved_zpos;
+  } else {
+    zpos = MIN (min + 1, max);
+
+    buf = g_getenv ("KMSSINK_PLANE_ZPOS");
+    if (buf && buf[0]) {
+      gchar *end = NULL;
+      guint64 parsed = g_ascii_strtoull (buf, &end, 10);
+      if (end != buf && *end == '\0')
+        zpos = parsed;
+    } else if (gst_kms_env_is_true ("KMSSINK_PLANE_ON_TOP"))
+      zpos = max;
+    else if (gst_kms_env_is_true ("KMSSINK_PLANE_ON_BOTTOM"))
+      zpos = min;
+  }
+
+  zpos = CLAMP (zpos, min, max);
+
+  GST_INFO_OBJECT (self,
+      "set plane zpos = %" G_GUINT64_FORMAT " (%" G_GUINT64_FORMAT "~%"
+      G_GUINT64_FORMAT ")", zpos, min, max);
+
+  if (self->saved_zpos < 0)
+    self->saved_zpos = props->prop_values[i];
+
+  drmModeObjectSetProperty (self->fd, self->plane_id,
+      DRM_MODE_OBJECT_PLANE, props->props[i], zpos);
+
+out:
+  drmModeFreeProperty (prop);
+  drmModeFreeObjectProperties (props);
+}
+
 static gboolean
 gst_kms_sink_start (GstBaseSink * bsink)
 {
@@ -1288,6 +1370,8 @@ retry_find_plane:
   self->conn_id = conn->connector_id;
   self->crtc_id = crtc->crtc_id;
   self->plane_id = plane->plane_id;
+
+  gst_kms_sink_configure_plane_zpos (self, FALSE);
 
   GST_INFO_OBJECT (self, "connector id = %d / crtc id = %d / plane id = %d",
       self->conn_id, self->crtc_id, self->plane_id);
@@ -1423,6 +1507,11 @@ gst_kms_sink_stop (GstBaseSink * bsink)
 
   if (self->allocator)
     gst_kms_allocator_clear_cache (self->allocator);
+
+  if (self->saved_zpos >= 0) {
+    gst_kms_sink_configure_plane_zpos (self, TRUE);
+    self->saved_zpos = -1;
+  }
 
   gst_buffer_replace (&self->last_buffer, NULL);
   gst_caps_replace (&self->allowed_caps, NULL);
@@ -2527,6 +2616,7 @@ gst_kms_sink_init (GstKMSSink * sink)
   sink->is_internal_fd = TRUE;
   sink->conn_id = -1;
   sink->plane_id = -1;
+  sink->saved_zpos = -1;
   sink->can_scale = TRUE;
   gst_poll_fd_init (&sink->pollfd);
   sink->poll = gst_poll_new (TRUE);
