@@ -58,6 +58,7 @@
 #include <drm_fourcc.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 
 #include "gstkmssink.h"
 #include "gstkmsutils.h"
@@ -76,6 +77,7 @@ static GstFlowReturn gst_kms_sink_show_frame (GstVideoSink * vsink,
     GstBuffer * buf);
 static void gst_kms_sink_video_overlay_init (GstVideoOverlayInterface * iface);
 static void gst_kms_sink_drain (GstKMSSink * self);
+static gboolean gst_kms_sink_calculate_display_ratio (GstKMSSink * self, GstVideoInfo * vinfo, gint * scaled_width, gint * scaled_height);
 
 #define parent_class gst_kms_sink_parent_class
 G_DEFINE_TYPE_WITH_CODE (GstKMSSink, gst_kms_sink, GST_TYPE_VIDEO_SINK,
@@ -104,6 +106,7 @@ enum
   PROP_SKIP_VSYNC,
   PROP_FORCE_ASPECT_RATIO,
   PROP_SYNC_MODE,
+  PROP_FULLSCREEN,
   PROP_N,
 };
 
@@ -587,12 +590,13 @@ find_plane_for_crtc (int fd, drmModeRes * res, drmModePlaneRes * pres,
       continue;
     plane_type = drm_plane_get_type (fd, plane);
 
-    /* Check unused possible planes */
-    if (plane->possible_crtcs & (1 << pipe) && !plane->fb_id) {
+    /* Check possible planes */
+    if (plane->possible_crtcs & (1 << pipe)) {
       if (plane->plane_id == preferred)
         return plane;
 
-      if (!fallback && plane_type == DRM_PLANE_TYPE_OVERLAY) {
+      if (!fallback && !plane->fb_id &&
+          plane_type == DRM_PLANE_TYPE_OVERLAY) {
         /* Fallback to the first unused overlay plane */
         fallback = plane->plane_id;
       }
@@ -600,7 +604,7 @@ find_plane_for_crtc (int fd, drmModeRes * res, drmModePlaneRes * pres,
     drmModeFreePlane (plane);
   }
 
-  if (fallback)
+  if (!preferred && fallback)
     return drmModeGetPlane (fd, fallback);
 
   return NULL;
@@ -837,19 +841,32 @@ ensure_kms_allocator (GstKMSSink * self)
 }
 
 static gboolean
-configure_mode_setting (GstKMSSink * self, GstVideoInfo * vinfo)
+configure_mode_setting (GstKMSSink * self, GstVideoInfo * vinfo, guint32 fb_id)
 {
   gboolean ret;
   drmModeConnector *conn;
   int err;
   gint i;
-  drmModeModeInfo *mode;
-  guint32 fb_id;
+  drmModeModeInfo *mode, *preferred;
   GstKMSMemory *kmsmem;
+  GstVideoInfo *info;
+  const gchar *env;
+  gchar buf[256];
+  gint connectors[2] = {0};
+
+  connectors[0] = self->conn_id;
+  snprintf(buf, sizeof(buf), "DRM_CONNECTOR_CLONE_%d", connectors[0]);
+  env = getenv(buf);
+  if (env) {
+    connectors[1] = atoi(env);
+    GST_INFO_OBJECT (self, "using connector %d as a clone of connector %d",
+        connectors[1], connectors[0]);
+  }
 
   ret = FALSE;
   conn = NULL;
   mode = NULL;
+  preferred = NULL;
   kmsmem = NULL;
 
   if (self->conn_id < 0)
@@ -857,33 +874,71 @@ configure_mode_setting (GstKMSSink * self, GstVideoInfo * vinfo)
 
   GST_INFO_OBJECT (self, "configuring mode setting");
 
-  ensure_kms_allocator (self);
-  kmsmem = (GstKMSMemory *) gst_kms_allocator_bo_alloc (self->allocator, vinfo);
-  if (!kmsmem)
-    goto bo_failed;
-  fb_id = kmsmem->fb_id;
-
   conn = drmModeGetConnector (self->fd, self->conn_id);
   if (!conn)
     goto connector_failed;
 
   for (i = 0; i < conn->count_modes; i++) {
-    if (conn->modes[i].vdisplay == GST_VIDEO_INFO_HEIGHT (vinfo) &&
-        conn->modes[i].hdisplay == GST_VIDEO_INFO_WIDTH (vinfo)) {
+    if (!preferred && (conn->modes[i].type & DRM_MODE_TYPE_PREFERRED))
+      preferred = &conn->modes[i];
+
+    if (!mode && conn->modes[i].vdisplay == GST_VIDEO_INFO_HEIGHT (vinfo) &&
+        conn->modes[i].hdisplay == GST_VIDEO_INFO_WIDTH (vinfo))
       mode = &conn->modes[i];
-      break;
-    }
   }
+
+  if (mode && fb_id)
+    goto try_orig;
+
+retry_tmp:
+  if (preferred && (self->can_scale || !mode))
+    mode = preferred;
+
+  /* Fallback to the latest mode */
+  if (!mode && conn->count_modes)
+    mode = &conn->modes[conn->count_modes - 1];
+
   if (!mode)
     goto mode_failed;
 
+  info = gst_video_info_new ();
+  gst_video_info_set_format (info, GST_VIDEO_FORMAT_BGRx,
+      mode->hdisplay, mode->vdisplay);
+  ensure_kms_allocator (self);
+  kmsmem = (GstKMSMemory *) gst_kms_allocator_bo_alloc (self->allocator, info);
+  gst_video_info_free (info);
+
+  if (!kmsmem)
+    goto bo_failed;
+  fb_id = kmsmem->fb_id;
+
+try_orig:
   err = drmModeSetCrtc (self->fd, self->crtc_id, fb_id, 0, 0,
-      (uint32_t *) & self->conn_id, 1, mode);
-  if (err)
+      (uint32_t *) connectors, connectors[1] ? 2 : 1, mode);
+  if (err) {
+    if (!kmsmem)
+      goto retry_tmp;
+
+    if (connectors[1]) {
+      GST_INFO_OBJECT (self, "unable to use cloned connector %d",
+          connectors[1]);
+      connectors[1] = 0;
+      goto try_orig;
+    }
+
     goto modesetting_failed;
+  }
+
+  self->hdisplay = mode->hdisplay;
+  self->vdisplay = mode->vdisplay;
 
   g_clear_pointer (&self->tmp_kmsmem, gst_memory_unref);
   self->tmp_kmsmem = (GstMemory *) kmsmem;
+  kmsmem = NULL;
+
+  if (!gst_kms_sink_calculate_display_ratio (self, vinfo,
+          &GST_VIDEO_SINK_WIDTH (self), &GST_VIDEO_SINK_HEIGHT (self)))
+    goto no_disp_ratio;
 
   ret = TRUE;
 
@@ -891,6 +946,10 @@ bail:
   if (conn)
     drmModeFreeConnector (conn);
 
+  if (kmsmem)
+    gst_memory_unref ((GstMemory *) kmsmem);
+
+  self->mode_valid = ret;
   return ret;
 
   /* ERRORS */
@@ -913,6 +972,11 @@ mode_failed:
 modesetting_failed:
   {
     GST_ERROR_OBJECT (self, "Failed to set mode: %s", g_strerror (errno));
+    goto bail;
+  }
+no_disp_ratio:
+  {
+    GST_ERROR_OBJECT (self, "Error calculating the output display ratio of the video.");
     goto bail;
   }
 }
@@ -1102,7 +1166,7 @@ create_raw_caps (GstKMSSink * self, guint32 fourcc, GArray * formats,
 
   format = gst_video_format_to_string (fmt);
 
-  if (mode) {
+  if (mode && !self->can_scale) {
     caps = gst_caps_new_simple ("video/x-raw",
         "format", G_TYPE_STRING, format,
         "width", G_TYPE_INT, mode->hdisplay,
@@ -1438,6 +1502,8 @@ gst_kms_sink_start (GstBaseSink * bsink)
     self->modesetting_enabled = TRUE;
   }
 
+  self->mode_valid = !self->modesetting_enabled;
+
   if (drmSetClientCap (self->fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
     goto set_cap_failed;
 
@@ -1475,13 +1541,6 @@ gst_kms_sink_start (GstBaseSink * bsink)
   GST_OBJECT_LOCK (self);
   self->hdisplay = crtc->mode.hdisplay;
   self->vdisplay = crtc->mode.vdisplay;
-
-  if (self->render_rect.w == 0 || self->render_rect.h == 0) {
-    self->render_rect.x = 0;
-    self->render_rect.y = 0;
-    self->render_rect.w = self->hdisplay;
-    self->render_rect.h = self->vdisplay;
-  }
 
   self->pending_rect = self->render_rect;
   GST_OBJECT_UNLOCK (self);
@@ -1875,9 +1934,6 @@ gst_kms_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
     self->pool = NULL;
   }
 
-  if (self->modesetting_enabled && !configure_mode_setting (self, &vinfo))
-    goto modesetting_failed;
-
   GST_OBJECT_LOCK (self);
   if (self->reconfigure) {
     self->reconfigure = FALSE;
@@ -1907,13 +1963,6 @@ no_disp_ratio:
   {
     GST_ELEMENT_ERROR (self, CORE, NEGOTIATION, (NULL),
         ("Error calculating the output display ratio of the video."));
-    return FALSE;
-  }
-
-modesetting_failed:
-  {
-    GST_ELEMENT_ERROR (self, CORE, NEGOTIATION, (NULL),
-        ("failed to configure video mode"));
     return FALSE;
   }
 
@@ -2340,7 +2389,8 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
   GstVideoInfo *vinfo;
   GstVideoCropMeta *crop;
   GstVideoRectangle src = { 0, };
-  gint video_width, video_height;
+  gint video_width, video_height, dar_w, dar_h;
+  gboolean fullscreen;
   GstVideoRectangle dst = { 0, };
   GstVideoRectangle result;
   GstFlowReturn res;
@@ -2366,6 +2416,8 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
 
   video_width = GST_VIDEO_INFO_WIDTH (vinfo);
   video_height = GST_VIDEO_INFO_HEIGHT (vinfo);
+  dar_w = src.w;
+  dar_h = src.h;
 
   /* Make sure buf is not used accidentally */
   buf = NULL;
@@ -2376,7 +2428,28 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
   GST_TRACE_OBJECT (self, "displaying fb %d", fb_id);
 
   GST_OBJECT_LOCK (self);
-  if ((crop = gst_buffer_get_video_crop_meta (buffer))) {
+  crop = gst_buffer_get_video_crop_meta (buffer);
+  fullscreen = self->fullscreen;
+
+retry_set_plane:
+  src.x = 0;
+  src.y = 0;
+  src.w = dar_w;
+  src.h = dar_h;
+  video_width = GST_VIDEO_INFO_WIDTH (vinfo);
+  video_height = GST_VIDEO_INFO_HEIGHT (vinfo);
+
+  if (self->modesetting_enabled && !self->mode_valid) {
+    if (!configure_mode_setting (self, vinfo,
+          (!crop && fullscreen && self->plane_id == self->primary_plane_id) ?
+          fb_id : 0))
+      goto modesetting_failed;
+
+    dar_w = src.w = GST_VIDEO_SINK_WIDTH (self);
+    dar_h = src.h = GST_VIDEO_SINK_HEIGHT (self);
+  }
+
+  if (crop) {
     GstVideoInfo cropped_vinfo = *vinfo;
 
     video_width = src.w = cropped_vinfo.width = crop->width;
@@ -2390,40 +2463,55 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
     src.y = crop->y;
   }
 
-  dst.w = self->render_rect.w;
-  dst.h = self->render_rect.h;
+  if (fullscreen && !self->can_scale &&
+      (video_width != self->hdisplay || video_height != self->vdisplay)) {
+    GST_WARNING_OBJECT (self, "unable to scale to fullscreen");
+    fullscreen = FALSE;
+  }
 
-retry_set_plane:
+  if (fullscreen) {
+    dst.x = dst.y = 0;
+    dst.w = self->hdisplay;
+    dst.h = self->vdisplay;
+  } else {
+    dst.x = 0;
+    dst.y = 0;
+    dst.w = self->render_rect.w ?: self->hdisplay;
+    dst.h = self->render_rect.h ?: self->vdisplay;
+  }
+
   gst_video_sink_center_rect (src, dst, &result, self->can_scale);
   if (self->can_scale && (!self->keep_aspect || self->force_ignore_aspect))
     result = dst;
 
-  result.x += self->render_rect.x;
-  result.y += self->render_rect.y;
+  if (!fullscreen) {
+    result.x += self->render_rect.x;
+    result.y += self->render_rect.y;
+  }
 
   /* Restore the real source size */
   src.w = video_width;
   src.h = video_height;
 
-  /* handle out of screen case */
-  if ((result.x + result.w) > self->hdisplay)
-    result.w = self->hdisplay - result.x;
-
-  if ((result.y + result.h) > self->vdisplay)
-    result.h = self->vdisplay - result.y;
-
-  if (result.w <= 0 || result.h <= 0) {
+  if (result.w <= 0 || result.h <= 0 ||
+      result.x >= (gint) self->hdisplay || result.y >= (gint) self->vdisplay ||
+      (result.x + result.w) <= 0 || (result.y + result.h) <= 0) {
     GST_WARNING_OBJECT (self, "video is out of display range");
     goto sync_frame;
   }
 
-  /* to make sure it can be show when driver don't support scale */
-  if (!self->can_scale) {
-    src.w = result.w;
-    src.h = result.h;
-  }
   /* Send the HDR infoframes if appropriate */
   gst_kms_push_hdr_infoframe (self, FALSE);
+
+  /* to make sure it can be shown when driver doesn't support scaling */
+  if (!self->can_scale) {
+    if (result.x >= 0 && result.x + result.w > (gint) self->hdisplay)
+      result.w = self->hdisplay - result.x;
+    if (result.y >= 0 && result.y + result.h > (gint) self->vdisplay)
+      result.h = self->vdisplay - result.y;
+    src.w = result.w = MIN (src.w, result.w);
+    src.h = result.h = MIN (src.h, result.h);
+  }
 
   GST_TRACE_OBJECT (self,
       "drmModeSetPlane at (%i,%i) %ix%i sourcing at (%i,%i) %ix%i",
@@ -2435,7 +2523,19 @@ retry_set_plane:
       src.x << 16, src.y << 16, src.w << 16, src.h << 16);
   if (ret) {
     if (self->can_scale) {
+      GST_WARNING_OBJECT (self, "unable to scale on plane %d", self->plane_id);
       self->can_scale = FALSE;
+
+      if (self->modesetting_enabled) {
+        if (!configure_mode_setting (self, vinfo,
+              (!crop && fullscreen && self->plane_id == self->primary_plane_id)
+              ? fb_id : 0))
+          goto modesetting_failed;
+
+        dar_w = GST_VIDEO_SINK_WIDTH (self);
+        dar_h = GST_VIDEO_SINK_HEIGHT (self);
+      }
+
       goto retry_set_plane;
     }
     goto set_plane_failed;
@@ -2458,7 +2558,9 @@ sync_frame:
     self->last_height = GST_VIDEO_SINK_HEIGHT (self);
     self->last_vinfo = self->vinfo;
   }
-  g_clear_pointer (&self->tmp_kmsmem, gst_memory_unref);
+
+  if (self->tmp_kmsmem && self->plane_id == self->primary_plane_id)
+    g_clear_pointer (&self->tmp_kmsmem, gst_memory_unref);
 
   GST_OBJECT_UNLOCK (self);
   res = GST_FLOW_OK;
@@ -2471,6 +2573,12 @@ bail:
 buffer_invalid:
   {
     GST_ERROR_OBJECT (self, "invalid buffer: it doesn't have a fb id");
+    goto bail;
+  }
+modesetting_failed:
+  {
+    GST_OBJECT_UNLOCK (self);
+    GST_ERROR_OBJECT (self, "failed to configure video mode");
     goto bail;
   }
 set_plane_failed:
@@ -2656,6 +2764,9 @@ gst_kms_sink_set_property (GObject * object, guint prop_id,
     case PROP_SYNC_MODE:
       sink->sync_mode = g_value_get_enum (value);
       break;
+    case PROP_FULLSCREEN:
+      sink->fullscreen = g_value_get_boolean (value);
+      break;
     default:
       if (!gst_video_overlay_set_property (object, PROP_N, prop_id, value))
         G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -2720,6 +2831,9 @@ gst_kms_sink_get_property (GObject * object, guint prop_id,
       break;
     case PROP_SYNC_MODE:
       g_value_set_enum (value, sink->sync_mode);
+      break;
+    case PROP_FULLSCREEN:
+      g_value_set_boolean (value, sink->fullscreen);
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -2997,6 +3111,11 @@ gst_kms_sink_class_init (GstKMSSinkClass * klass)
       g_param_spec_enum ("sync-mode", "Sync mode",
       "Preferred frame syncing mode",
       GST_TYPE_KMS_SYNC_MODE, DEFAULT_SYNC_MODE,
+      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+  g_properties[PROP_FULLSCREEN] =
+      g_param_spec_boolean ("fullscreen", "Fullscreen",
+      "Force showing fullscreen", FALSE,
       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (gobject_class, PROP_N, g_properties);

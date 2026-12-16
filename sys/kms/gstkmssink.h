@@ -76,6 +76,7 @@ struct _GstKMSSink {
   gboolean can_scale;
 
   gboolean modesetting_enabled;
+  gboolean mode_valid;
   gboolean restore_crtc;
   GstStructure *connector_props;
   GstStructure *plane_props;
@@ -120,6 +121,7 @@ struct _GstKMSSink {
   GstVideoContentLightLevel hdr_cll;
 
   gboolean keep_aspect;
+  gboolean fullscreen;
   gboolean force_ignore_aspect;
   GstKMSSyncMode sync_mode;
 };
