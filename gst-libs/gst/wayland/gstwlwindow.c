@@ -24,6 +24,8 @@
 #include <config.h>
 #endif
 
+#include <stdlib.h>
+
 #include "gstwlwindow.h"
 
 #include "color-management-v1-client-protocol.h"
@@ -99,6 +101,19 @@ typedef struct _GstWlWindowPrivate
   struct wl_callback *commit_callback;
 } GstWlWindowPrivate;
 
+static gboolean
+gst_wl_env_is_enabled (const gchar * name)
+{
+  const gchar *env = g_getenv (name);
+
+  if (!env || !env[0])
+    return FALSE;
+  if (!g_strcmp0 (env, "0") || !g_ascii_strcasecmp (env, "false") ||
+      !g_ascii_strcasecmp (env, "no"))
+    return FALSE;
+  return TRUE;
+}
+
 G_DEFINE_TYPE_WITH_CODE (GstWlWindow, gst_wl_window, G_TYPE_OBJECT,
     G_ADD_PRIVATE (GstWlWindow)
     GST_DEBUG_CATEGORY_INIT (gst_wl_window_debug,
@@ -172,7 +187,7 @@ handle_xdg_toplevel_configure (void *data, struct xdg_toplevel *xdg_toplevel,
 
   g_mutex_lock (&priv->configure_mutex);
   priv->configured = FALSE;
-  gst_wl_window_set_render_rectangle (self, 0, 0, width, height);
+  gst_wl_window_set_render_rectangle (self, 0, 0, width, height, FALSE);
   g_mutex_unlock (&priv->configure_mutex);
 }
 
@@ -387,7 +402,7 @@ gst_wl_window_ensure_fullscreen (GstWlWindow * self, gboolean fullscreen)
 GstWlWindow *
 gst_wl_window_new_toplevel_full (GstWlDisplay * display,
     const GstVideoInfo * info, gboolean fullscreen, const gchar * output_name,
-    GMutex * render_lock)
+    GMutex * render_lock, GstVideoRectangle * render_rectangle)
 {
   GstWlWindow *self;
   GstWlWindowPrivate *priv;
@@ -432,12 +447,25 @@ gst_wl_window_new_toplevel_full (GstWlDisplay * display,
     /* Finally, commit the xdg_surface state as toplevel */
     priv->configured = FALSE;
 
-    /* set the initial size to be the same as the reported video size */
-    priv->default_width =
-        gst_util_uint64_scale_int_round (info->width, info->par_n, info->par_d);
-    priv->default_height = info->height;
-    gst_wl_window_set_render_rectangle (self, 0, 0, priv->default_width,
-        priv->default_height);
+    if (!fullscreen && render_rectangle &&
+        (render_rectangle->w || render_rectangle->h)) {
+      /* apply cached position and size */
+      gst_wl_window_set_render_rectangle (self, render_rectangle->x,
+          render_rectangle->y, render_rectangle->w, render_rectangle->h, TRUE);
+
+      GST_DEBUG ("Applying window position (%d, %d)",
+          render_rectangle->x, render_rectangle->y);
+
+      priv->default_width = render_rectangle->w;
+      priv->default_height = render_rectangle->h;
+    } else {
+      /* set the initial size to be the same as the reported video size */
+      priv->default_width =
+          gst_util_uint64_scale_int_round (info->width, info->par_n, info->par_d);
+      priv->default_height = info->height;
+      gst_wl_window_set_render_rectangle (self, 0, 0, priv->default_width,
+          priv->default_height, FALSE);
+    }
 
     GST_INFO_OBJECT (self, "Configured default rectangle to %ix%i",
         priv->default_width, priv->default_height);
@@ -486,10 +514,11 @@ error:
 
 GstWlWindow *
 gst_wl_window_new_toplevel (GstWlDisplay * display, const GstVideoInfo * info,
-    gboolean fullscreen, GMutex * render_lock)
+    gboolean fullscreen, GMutex * render_lock,
+    GstVideoRectangle * render_rectangle)
 {
   return gst_wl_window_new_toplevel_full (display, info, fullscreen, NULL,
-      render_lock);
+      render_lock, render_rectangle);
 }
 
 GstWlWindow *
@@ -514,6 +543,15 @@ gst_wl_window_new_in_surface (GstWlDisplay * display,
       wl_subcompositor_get_subsurface (gst_wl_display_get_subcompositor
       (display), priv->area_surface, parent);
   wl_subsurface_set_desync (priv->area_subsurface);
+
+  {
+    const gchar *place_above = g_getenv ("WAYLANDSINK_PLACE_ABOVE");
+    if (gst_wl_env_is_enabled ("WAYLANDSINK_PLACE_BELOW") ||
+        (place_above && !gst_wl_env_is_enabled ("WAYLANDSINK_PLACE_ABOVE")))
+      wl_subsurface_place_below (priv->area_subsurface, parent);
+    else if (place_above)
+      wl_subsurface_place_above (priv->area_subsurface, parent);
+  }
 
   wl_surface_commit (parent);
 
@@ -1033,7 +1071,7 @@ gst_wl_window_update_geometry (GstWlWindow * self)
 
 void
 gst_wl_window_set_render_rectangle (GstWlWindow * self, gint x, gint y,
-    gint w, gint h)
+    gint w, gint h, gboolean with_position)
 {
   GstWlWindowPrivate *priv = gst_wl_window_get_instance_private (self);
 
@@ -1047,6 +1085,10 @@ gst_wl_window_set_render_rectangle (GstWlWindow * self, gint x, gint y,
   priv->render_rectangle.h = h;
 
   gst_wl_window_update_geometry (self);
+
+  /* try to position the xdg surface with hacked wayland server API */
+  if (with_position && priv->xdg_surface && (x != 0 || y != 0))
+    xdg_surface_set_window_geometry (priv->xdg_surface, x, y, 0, 0);
 }
 
 const GstVideoRectangle *
