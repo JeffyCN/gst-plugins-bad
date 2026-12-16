@@ -78,6 +78,10 @@ gboolean gst_wl_display_check_format_for_shm (GstWlDisplay * self,
     const GstVideoInfo *video_info);
 
 GST_WL_API
+gboolean gst_wl_display_format_implicit_only (GstWlDisplay * self,
+    guint32 format);
+
+GST_WL_API
 gboolean gst_wl_display_check_format_for_dmabuf (GstWlDisplay * self,
     const GstVideoInfoDmaDrm *drm_info);
 

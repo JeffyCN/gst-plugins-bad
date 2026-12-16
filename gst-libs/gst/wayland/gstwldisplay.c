@@ -341,33 +341,11 @@ dmabuf_modifier (void *data, struct zwp_linux_dmabuf_v1 *zwp_linux_dmabuf,
     uint32_t format, uint32_t modifier_hi, uint32_t modifier_lo)
 {
   GstWlDisplay *self = data;
-  guint64 modifier = (guint64) modifier_hi << 32 | modifier_lo;
-  GstVideoFormat gst_format = gst_wl_dmabuf_format_to_video_format (format);
-  static uint32_t last_format = 0;
-
   GstWlDisplayPrivate *priv = gst_wl_display_get_instance_private (self);
+  guint64 modifier = (guint64) modifier_hi << 32 | modifier_lo;
 
-  /*
-   * Ignore unsupported formats along with implicit modifiers. Implicit
-   * modifiers have been source of garbled output for many many years and it
-   * was decided that we prefer disabling zero-copy over risking a bad output.
-   */
-  if (format == DRM_FORMAT_INVALID || modifier == DRM_FORMAT_MOD_INVALID)
+  if (format == DRM_FORMAT_INVALID)
     return;
-
-  if (last_format == 0) {
-    GST_INFO ("===== All DMA Formats With Modifiers =====");
-    GST_INFO ("| Gst Format   | DRM Format              |");
-  }
-
-  if (last_format != format) {
-    GST_INFO ("|-----------------------------------------");
-    last_format = format;
-  }
-
-  GST_INFO ("| %-12s | %-23s |",
-      (modifier == 0) ? gst_video_format_to_string (gst_format) : "",
-      gst_video_dma_drm_fourcc_to_string (format, modifier));
 
   g_array_append_val (priv->dmabuf_formats, format);
   g_array_append_val (priv->dmabuf_modifiers, modifier);
@@ -589,6 +567,38 @@ gst_wl_display_check_format_for_shm (GstWlDisplay * self,
   return FALSE;
 }
 
+/**
+ * gst_wl_display_format_implicit_only:
+ * @display: the display
+ * @format: a drm fourcc
+ *
+ * Whether the compositor only advertised @format for implicit dmabuf
+ * import (DRM_FORMAT_MOD_INVALID) and never with an explicit modifier.
+ */
+gboolean
+gst_wl_display_format_implicit_only (GstWlDisplay * self, guint32 format)
+{
+  GstWlDisplayPrivate *priv;
+  gboolean has_implicit = FALSE;
+  guint i;
+
+  g_return_val_if_fail (self != NULL, FALSE);
+
+  priv = gst_wl_display_get_instance_private (self);
+
+  for (i = 0; i < priv->dmabuf_formats->len; i++) {
+    if (g_array_index (priv->dmabuf_formats, uint32_t, i) != format)
+      continue;
+    guint64 mod = g_array_index (priv->dmabuf_modifiers, guint64, i);
+    if (mod == DRM_FORMAT_MOD_LINEAR)
+      return FALSE;
+    if (mod == DRM_FORMAT_MOD_INVALID)
+      has_implicit = TRUE;
+  }
+
+  return has_implicit;
+}
+
 gboolean
 gst_wl_display_check_format_for_dmabuf (GstWlDisplay * self,
     const GstVideoInfoDmaDrm * drm_info)
@@ -606,7 +616,9 @@ gst_wl_display_check_format_for_dmabuf (GstWlDisplay * self,
   modifiers = priv->dmabuf_modifiers;
   for (i = 0; i < formats->len; i++) {
     if (g_array_index (formats, uint32_t, i) == fourcc) {
-      if (g_array_index (modifiers, guint64, i) == modifier) {
+      guint64 mod = g_array_index (modifiers, guint64, i);
+      if (mod == modifier ||
+          (modifier == DRM_FORMAT_MOD_LINEAR && mod == DRM_FORMAT_MOD_INVALID)) {
         return TRUE;
       }
     }
@@ -1336,10 +1348,22 @@ gst_wl_display_fill_dmabuf_format_list (GstWlDisplay * self,
   guint64 mod;
 
   for (gint i = 0; i < priv->dmabuf_formats->len; i++) {
+    gchar *drm_fmt;
+
     fmt = g_array_index (priv->dmabuf_formats, uint32_t, i);
     mod = g_array_index (priv->dmabuf_modifiers, guint64, i);
+    if (mod == DRM_FORMAT_MOD_INVALID) {
+      if (!gst_wl_display_format_implicit_only (self, fmt))
+        continue;
+      mod = DRM_FORMAT_MOD_LINEAR;
+    }
+
+    drm_fmt = gst_video_dma_drm_fourcc_to_string (fmt, mod);
+    if (!drm_fmt)
+      continue;
+
     g_value_init (&value, G_TYPE_STRING);
-    g_value_take_string (&value, gst_video_dma_drm_fourcc_to_string (fmt, mod));
+    g_value_take_string (&value, drm_fmt);
     gst_value_list_append_and_take_value (format_list, &value);
   }
 }

@@ -150,6 +150,13 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
       " (%d x %d), DRM fourcc %" GST_FOURCC_FORMAT, gst_buffer_get_size (buf),
       width, height, GST_FOURCC_ARGS (fourcc));
 
+  /* Formats the compositor only advertised for implicit import must be
+   * requested implicitly: the wire encoding of that is passing
+   * DRM_FORMAT_MOD_INVALID as the modifier, not LINEAR. */
+  if (modifier == DRM_FORMAT_MOD_LINEAR &&
+      gst_wl_display_format_implicit_only (display, fourcc))
+    modifier = DRM_FORMAT_MOD_INVALID;
+
   /* Creation and configuration of planes  */
   params = zwp_linux_dmabuf_v1_create_params (gst_wl_display_get_dmabuf_v1
       (display));
@@ -164,7 +171,8 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
       GstMemory *m = gst_buffer_peek_memory (buf, mem_idx);
       gint fd = gst_dmabuf_memory_get_fd (m);
       zwp_linux_buffer_params_v1_add (params, fd, i, m->offset + skip,
-          stride, modifier >> 32, modifier & G_GUINT64_CONSTANT (0x0ffffffff));
+          stride, modifier >> 32,
+          modifier & G_GUINT64_CONSTANT (0x0ffffffff));
     } else {
       GST_ERROR_OBJECT (mem->allocator, "memory does not seem to contain "
           "enough data for the specified format");
