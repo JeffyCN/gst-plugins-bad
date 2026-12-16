@@ -2141,20 +2141,23 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
   if (buf) {
     buffer = gst_kms_sink_get_input_buffer (self, buf);
     vinfo = &self->vinfo;
-    video_width = src.w = GST_VIDEO_SINK_WIDTH (self);
-    video_height = src.h = GST_VIDEO_SINK_HEIGHT (self);
+    src.w = GST_VIDEO_SINK_WIDTH (self);
+    src.h = GST_VIDEO_SINK_HEIGHT (self);
   } else if (self->last_buffer) {
     buffer = gst_buffer_ref (self->last_buffer);
     vinfo = &self->last_vinfo;
-    video_width = src.w = self->last_width;
-    video_height = src.h = self->last_height;
+    src.w = self->last_width;
+    src.h = self->last_height;
   }
-
-  /* Make sure buf is not used accidentally */
-  buf = NULL;
 
   if (!buffer)
     return GST_FLOW_ERROR;
+
+  video_width = GST_VIDEO_INFO_WIDTH (vinfo);
+  video_height = GST_VIDEO_INFO_HEIGHT (vinfo);
+
+  /* Make sure buf is not used accidentally */
+  buf = NULL;
   fb_id = gst_kms_memory_get_fb_id (gst_buffer_peek_memory (buffer, 0));
   if (fb_id == 0)
     goto buffer_invalid;
@@ -2170,8 +2173,8 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
   if ((crop = gst_buffer_get_video_crop_meta (buffer))) {
     GstVideoInfo cropped_vinfo = *vinfo;
 
-    cropped_vinfo.width = crop->width;
-    cropped_vinfo.height = crop->height;
+    video_width = src.w = cropped_vinfo.width = crop->width;
+    video_height = src.h = cropped_vinfo.height = crop->height;
 
     if (!gst_kms_sink_calculate_display_ratio (self, &cropped_vinfo, &src.w,
             &src.h))
@@ -2190,13 +2193,9 @@ retry_set_plane:
   result.x += self->render_rect.x;
   result.y += self->render_rect.y;
 
-  if (crop) {
-    src.w = crop->width;
-    src.h = crop->height;
-  } else {
-    src.w = video_width;
-    src.h = video_height;
-  }
+  /* Restore the real source size */
+  src.w = video_width;
+  src.h = video_height;
 
   /* handle out of screen case */
   if ((result.x + result.w) > self->hdisplay)
