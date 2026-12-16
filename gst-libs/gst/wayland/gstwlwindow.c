@@ -24,6 +24,7 @@
 #include <config.h>
 #endif
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "gstwlwindow.h"
@@ -99,6 +100,10 @@ typedef struct _GstWlWindowPrivate
   gboolean clear_window;
   struct wl_callback *frame_callback;
   struct wl_callback *commit_callback;
+
+  GstWlWindowLayer layer;
+  gdouble alpha;
+  gboolean has_custom_config;
 } GstWlWindowPrivate;
 
 static gboolean
@@ -235,6 +240,9 @@ gst_wl_window_init (GstWlWindow * self)
   GstWlWindowPrivate *priv = gst_wl_window_get_instance_private (self);
 
   priv->configured = TRUE;
+  priv->layer = GST_WL_WINDOW_LAYER_NORMAL;
+  priv->alpha = 1.0;
+  priv->has_custom_config = FALSE;
   g_cond_init (&priv->configure_cond);
   g_mutex_init (&priv->configure_mutex);
   g_mutex_init (&priv->window_lock);
@@ -340,6 +348,81 @@ gst_wl_window_new_internal (GstWlDisplay * display, GMutex * render_lock)
   return self;
 }
 
+static void
+gst_wl_window_apply_config (GstWlWindow * self)
+{
+  GstWlWindowPrivate *priv;
+  const gchar *layer_str;
+  gchar alpha_buf[G_ASCII_DTOSTR_BUF_SIZE];
+  gchar s[128];
+
+  /* TODO: support non-toplevel */
+  if (!self || !gst_wl_window_is_toplevel (self))
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+  if (!priv->has_custom_config || !priv->xdg_toplevel)
+    return;
+
+  switch (priv->layer) {
+    case GST_WL_WINDOW_LAYER_TOP:
+      layer_str = "stay-on-top|-stay-on-bottom";
+      break;
+    case GST_WL_WINDOW_LAYER_BOTTOM:
+      layer_str = "-stay-on-top|stay-on-bottom";
+      break;
+    case GST_WL_WINDOW_LAYER_NORMAL:
+    default:
+      layer_str = "-stay-on-top|-stay-on-bottom";
+      break;
+  }
+
+  g_ascii_formatd (alpha_buf, sizeof (alpha_buf), "%.6f", priv->alpha);
+  g_snprintf (s, sizeof (s), "flags=%s;attrs=alpha:%s;", layer_str, alpha_buf);
+
+  /* HACK: set window config through app_id (Weston 16.0.92 app_id-only
+   * desktop surface control) while keeping xdg_toplevel title intact. */
+  xdg_toplevel_set_app_id (priv->xdg_toplevel, s);
+  wl_display_flush (gst_wl_display_get_display (priv->display));
+}
+
+void
+gst_wl_window_ensure_alpha (GstWlWindow * self, gdouble alpha)
+{
+  GstWlWindowPrivate *priv;
+
+  if (!self)
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+  priv->alpha = CLAMP (alpha, 0.0, 1.0);
+  if (priv->alpha != 1.0)
+    priv->has_custom_config = TRUE;
+
+  gst_wl_window_apply_config (self);
+}
+
+void
+gst_wl_window_ensure_layer (GstWlWindow * self, GstWlWindowLayer layer)
+{
+  GstWlWindowPrivate *priv;
+
+  if (!self)
+    return;
+
+  if (layer != GST_WL_WINDOW_LAYER_TOP &&
+      layer != GST_WL_WINDOW_LAYER_NORMAL &&
+      layer != GST_WL_WINDOW_LAYER_BOTTOM)
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+  priv->layer = layer;
+  if (layer != GST_WL_WINDOW_LAYER_NORMAL)
+    priv->has_custom_config = TRUE;
+
+  gst_wl_window_apply_config (self);
+}
+
 /**
  * gst_wl_window_ensure_fullscreen_for_output:
  * @self: A #GstWlWindow
@@ -402,7 +485,8 @@ gst_wl_window_ensure_fullscreen (GstWlWindow * self, gboolean fullscreen)
 GstWlWindow *
 gst_wl_window_new_toplevel_full (GstWlDisplay * display,
     const GstVideoInfo * info, gboolean fullscreen, const gchar * output_name,
-    GMutex * render_lock, GstVideoRectangle * render_rectangle)
+    GstWlWindowLayer layer, GMutex * render_lock,
+    GstVideoRectangle * render_rectangle)
 {
   GstWlWindow *self;
   GstWlWindowPrivate *priv;
@@ -443,6 +527,7 @@ gst_wl_window_new_toplevel_full (GstWlDisplay * display,
     }
 
     gst_wl_window_ensure_fullscreen_for_output (self, fullscreen, output_name);
+    gst_wl_window_ensure_layer (self, layer);
 
     /* Finally, commit the xdg_surface state as toplevel */
     priv->configured = FALSE;
@@ -514,11 +599,11 @@ error:
 
 GstWlWindow *
 gst_wl_window_new_toplevel (GstWlDisplay * display, const GstVideoInfo * info,
-    gboolean fullscreen, GMutex * render_lock,
+    gboolean fullscreen, GstWlWindowLayer layer, GMutex * render_lock,
     GstVideoRectangle * render_rectangle)
 {
   return gst_wl_window_new_toplevel_full (display, info, fullscreen, NULL,
-      render_lock, render_rectangle);
+      layer, render_lock, render_rectangle);
 }
 
 GstWlWindow *
