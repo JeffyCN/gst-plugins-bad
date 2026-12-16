@@ -29,6 +29,8 @@
 #include <gst/video/gstvideosink.h>
 #include <gst/video/video-hdr.h>
 
+#include <linux/videodev2.h>
+
 G_BEGIN_DECLS
 
 #define GST_TYPE_KMS_SINK \
@@ -111,12 +113,22 @@ struct _GstKMSSink {
   gboolean skip_vsync;
 
   /* HDR mastering related structure */
+  gboolean hdr_en;
+  gboolean required_cll;
   gboolean no_infoframe;
   gboolean has_hdr_info;
   gboolean has_sent_hdrif;
   guint32 edidPropID;
   guint32 hdrPropID;
+  guint32 connColorSpacePropID;
+  guint64 connColorSpaceBT2020Val;
+  guint64 connColorSpaceDefaultVal;
+  gboolean connColorSpaceHasBT2020;
+  guint32 eotfPropID;
+  guint32 colorSpacePropID;
+  guint32 zposPropID;
   gchar colorimetry;
+  gchar colorspace;
   GstVideoMasteringDisplayInfo hdr_minfo;
   GstVideoContentLightLevel hdr_cll;
 
