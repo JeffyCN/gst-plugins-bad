@@ -59,7 +59,7 @@ static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink",
     GST_STATIC_CAPS ("video/mpegts, " "systemstream = (boolean) true ")
     );
 
-#define DEFAULT_IGNORE_PCR FALSE
+static gboolean DEFAULT_IGNORE_PCR = FALSE;
 #define DEFAULT_SKEW_CORRECTIONS TRUE
 
 enum
@@ -158,6 +158,14 @@ mpegts_base_class_init (MpegTSBaseClass * klass)
    *
    * Since: 1.18
    */
+  {
+    const gchar *env = g_getenv ("GST_TSDEMUX_IGNORE_PCR");
+    if (env && env[0] && g_strcmp0 (env, "0") != 0 &&
+        g_ascii_strcasecmp (env, "false") != 0 &&
+        g_ascii_strcasecmp (env, "no") != 0)
+      DEFAULT_IGNORE_PCR = TRUE;
+  }
+
   g_object_class_install_property (gobject_class, PROP_IGNORE_PCR,
       g_param_spec_boolean ("ignore-pcr", "Ignore PCR stream for timing",
           "Ignore PCR stream for timing", DEFAULT_IGNORE_PCR,
