@@ -24,7 +24,11 @@
 #include <config.h>
 #endif
 
+#include <drm_fourcc.h>
+
 #include "gstwllinuxdmabuf.h"
+
+#include <gst/video/video-info-dma.h>
 
 #include "linux-dmabuf-unstable-v1-client-protocol.h"
 
@@ -108,12 +112,13 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
   const gint *strides = NULL;
   GstVideoMeta *vmeta;
   guint nplanes = 0, flags = 0;
+  gfloat stride_scale = 1.0f;
   struct zwp_linux_buffer_params_v1 *params;
   gint64 timeout;
   ConstructBufferData data = { 0 };
 
   g_return_val_if_fail (gst_wl_display_check_format_for_dmabuf (display,
-          drm_info), NULL);
+          drm_info->drm_fourcc, drm_info->drm_modifier), NULL);
 
   mem = gst_buffer_peek_memory (buf, 0);
   fourcc = drm_info->drm_fourcc;
@@ -150,6 +155,21 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
       " (%d x %d), DRM fourcc %" GST_FOURCC_FORMAT, gst_buffer_get_size (buf),
       width, height, GST_FOURCC_ARGS (fourcc));
 
+  if (nplanes != 1) {
+    /* HACK: Mali uses these formats instead */
+    switch (fourcc) {
+    case DRM_FORMAT_YUV420_8BIT:
+    case DRM_FORMAT_YUV420_10BIT:
+      nplanes = 1;
+      stride_scale = 1.5;
+      break;
+    case DRM_FORMAT_YUYV:
+      nplanes = 1;
+      stride_scale = 2;
+      break;
+    }
+  }
+
   /* Formats the compositor only advertised for implicit import must be
    * requested implicitly: the wire encoding of that is passing
    * DRM_FORMAT_MOD_INVALID as the modifier, not LINEAR. */
@@ -167,6 +187,7 @@ gst_wl_linux_dmabuf_construct_wl_buffer (GstBuffer * buf,
 
     offset = offsets[i];
     stride = get_drm_stride (finfo, strides, i);
+    stride *= stride_scale;
     if (gst_buffer_find_memory (buf, offset, 1, &mem_idx, &length, &skip)) {
       GstMemory *m = gst_buffer_peek_memory (buf, mem_idx);
       gint fd = gst_dmabuf_memory_get_fd (m);

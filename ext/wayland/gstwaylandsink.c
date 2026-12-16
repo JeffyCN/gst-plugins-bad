@@ -42,12 +42,14 @@
 #include <config.h>
 #endif
 
+#include <drm_fourcc.h>
+
 #include "gstwaylandsink.h"
 
-#include <drm_fourcc.h>
 #include <gst/allocators/allocators.h>
 #include <gst/video/gstvideodmabufpool.h>
 #include <gst/video/videooverlay.h>
+#include <gst/video/video-info-dma.h>
 
 /* signals */
 enum
@@ -724,6 +726,51 @@ gst_wayland_sink_event (GstBaseSink * bsink, GstEvent * event)
 }
 
 static GstCaps *
+gst_wayland_sink_fixup_caps (GstWaylandSink * self, GstCaps * caps)
+{
+  GstCaps *tmp_caps = NULL;
+
+  if (gst_wl_display_check_format_for_dmabuf (self->display,
+          DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR)) {
+    tmp_caps = gst_caps_from_string (GST_VIDEO_CAPS_MAKE ("NV12_10LE40"));
+    gst_caps_append (caps, tmp_caps);
+
+    tmp_caps = gst_caps_from_string (
+        GST_VIDEO_CAPS_MAKE_WITH_FEATURES (GST_CAPS_FEATURE_MEMORY_DMABUF,
+            "NV12_10LE40"));
+    gst_caps_append (caps, tmp_caps);
+  }
+
+  if (gst_wl_display_check_format_for_dmabuf (self->display,
+          DRM_FORMAT_NV20, DRM_FORMAT_MOD_LINEAR)) {
+    tmp_caps = gst_caps_from_string (GST_VIDEO_CAPS_MAKE ("NV16_10LE40"));
+    gst_caps_append (caps, tmp_caps);
+
+    tmp_caps = gst_caps_from_string (
+        GST_VIDEO_CAPS_MAKE_WITH_FEATURES (GST_CAPS_FEATURE_MEMORY_DMABUF,
+            "NV16_10LE40"));
+    gst_caps_append (caps, tmp_caps);
+  }
+
+  if (gst_wl_display_check_format_for_dmabuf (self->display,
+          DRM_FORMAT_P210, DRM_FORMAT_MOD_LINEAR)) {
+    tmp_caps = gst_caps_from_string (GST_VIDEO_CAPS_MAKE ("P210_10LE"));
+    gst_caps_append (caps, tmp_caps);
+
+    tmp_caps = gst_caps_from_string (
+        GST_VIDEO_CAPS_MAKE_WITH_FEATURES (GST_CAPS_FEATURE_MEMORY_DMABUF,
+            "P210_10LE"));
+    gst_caps_append (caps, tmp_caps);
+  }
+
+  /* AFBC and other compressed forms are only offered through the
+   * standard dma-drm caps built from the display's advertised
+   * modifiers. */
+
+  return caps;
+}
+
+static GstCaps *
 gst_wayland_sink_get_caps (GstBaseSink * bsink, GstCaps * filter)
 {
   GstWaylandSink *self = GST_WAYLAND_SINK (bsink);;
@@ -735,21 +782,40 @@ gst_wayland_sink_get_caps (GstBaseSink * bsink, GstCaps * filter)
   g_mutex_lock (&self->display_lock);
 
   if (self->display) {
-    GValue format_list = G_VALUE_INIT;
+    GValue dmabuf_list = G_VALUE_INIT;
+    GValue shm_list = G_VALUE_INIT;
+    guint n_dmabuf, n_shm;
 
-    g_value_init (&format_list, GST_TYPE_LIST);
+    g_value_init (&dmabuf_list, GST_TYPE_LIST);
+    gst_wl_display_fill_dmabuf_format_list (self->display, &dmabuf_list);
+    n_dmabuf = gst_value_list_get_size (&dmabuf_list);
 
-    /* Add corresponding dmabuf formats */
-    gst_wl_display_fill_dmabuf_format_list (self->display, &format_list);
-    gst_structure_take_value (gst_caps_get_structure (caps, 0), "drm-format",
-        &format_list);
+    g_value_init (&shm_list, GST_TYPE_LIST);
+    gst_wl_display_fill_shm_format_list (self->display, &shm_list);
+    n_shm = gst_value_list_get_size (&shm_list);
 
-    g_value_init (&format_list, GST_TYPE_LIST);
+    if (n_dmabuf > 0 || n_shm > 0) {
+      if (n_shm > 0) {
+        gst_structure_take_value (gst_caps_get_structure (caps, 1), "format",
+            &shm_list);
+      } else {
+        g_value_unset (&shm_list);
+        gst_caps_remove_structure (caps, 1);
+      }
 
-    /* Add corresponding shm formats */
-    gst_wl_display_fill_shm_format_list (self->display, &format_list);
-    gst_structure_take_value (gst_caps_get_structure (caps, 1), "format",
-        &format_list);
+      if (n_dmabuf > 0) {
+        gst_structure_take_value (gst_caps_get_structure (caps, 0),
+            "drm-format", &dmabuf_list);
+      } else {
+        g_value_unset (&dmabuf_list);
+        gst_caps_remove_structure (caps, 0);
+      }
+
+      caps = gst_wayland_sink_fixup_caps (self, caps);
+    } else {
+      g_value_unset (&dmabuf_list);
+      g_value_unset (&shm_list);
+    }
 
     GST_DEBUG_OBJECT (self, "display caps: %" GST_PTR_FORMAT, caps);
   }
@@ -856,6 +922,7 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
 {
   GstWaylandSink *self = GST_WAYLAND_SINK (bsink);;
   gboolean use_dmabuf;
+  guint i;
 
   GST_INFO_OBJECT (self, "set caps %" GST_PTR_FORMAT, caps);
 
@@ -864,8 +931,48 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
       goto invalid_format;
 
     if (!gst_video_info_dma_drm_to_video_info (&self->drm_info,
-            &self->render_info))
-      goto invalid_format;
+            &self->render_info)) {
+      /* Single-planar FBC fourccs have no GstVideoFormat equivalent;
+       * resolve the format their buffers carry into drm_info.vinfo,
+       * so the dmabuf helpers can parse the compressed caps.  This
+       * is also the safety net when the dma-drm format table lacks
+       * the AFBC entries. */
+      GstVideoFormat format = GST_VIDEO_FORMAT_UNKNOWN;
+      GstVideoInfo tmp;
+
+      switch (self->drm_info.drm_fourcc) {
+        case DRM_FORMAT_YUV420_8BIT:
+          format = GST_VIDEO_FORMAT_NV12;
+          break;
+        case DRM_FORMAT_YUV420_10BIT:
+          format = GST_VIDEO_FORMAT_NV12_10LE40;
+          break;
+        case DRM_FORMAT_NV20:
+          format = GST_VIDEO_FORMAT_NV16_10LE40;
+          break;
+        case DRM_FORMAT_YUYV:
+          format = GST_VIDEO_FORMAT_NV16;
+          break;
+        default:
+          goto invalid_format;
+      }
+
+      if (!gst_video_info_set_format (&tmp, format,
+              GST_VIDEO_INFO_WIDTH (&self->drm_info.vinfo),
+              GST_VIDEO_INFO_HEIGHT (&self->drm_info.vinfo)))
+        goto invalid_format;
+
+      self->drm_info.vinfo.finfo = tmp.finfo;
+      for (i = 0; i < GST_VIDEO_MAX_PLANES; i++)
+        self->drm_info.vinfo.stride[i] = tmp.stride[i];
+      for (i = 0; i < GST_VIDEO_MAX_PLANES; i++)
+        self->drm_info.vinfo.offset[i] = tmp.offset[i];
+      self->drm_info.vinfo.size = tmp.size;
+
+      if (!gst_video_info_dma_drm_to_video_info (&self->drm_info,
+              &self->render_info))
+        goto invalid_format;
+    }
   } else {
     /* extract info from caps */
     if (!gst_video_info_from_caps (&self->render_info, caps))
@@ -882,6 +989,7 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
       gst_video_content_light_level_from_caps (&self->linfo, caps);
 
   self->render_info_changed = TRUE;
+
   self->skip_dumb_buffer_copy = FALSE;
 
   /* free pooled buffer used with previous caps */
@@ -896,7 +1004,7 @@ gst_wayland_sink_set_caps (GstBaseSink * bsink, GstCaps * caps)
   /* validate the format base on the memory type. */
   if (use_dmabuf) {
     if (!gst_wl_display_check_format_for_dmabuf (self->display,
-            &self->drm_info))
+            self->drm_info.drm_fourcc, self->drm_info.drm_modifier))
       goto unsupported_drm_format;
   } else if (!gst_wl_display_check_format_for_shm (self->display,
           &self->render_info)) {
@@ -1170,7 +1278,8 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
       "buffer %" GST_PTR_FORMAT " does not have a wl_buffer from our "
       "display, creating it", buffer);
 
-  if (gst_wl_display_check_format_for_dmabuf (self->display, &self->drm_info)) {
+  if (gst_wl_display_check_format_for_dmabuf (self->display,
+          self->drm_info.drm_fourcc, self->drm_info.drm_modifier)) {
     guint i, nb_dmabuf = 0;
 
     for (i = 0; i < gst_buffer_n_memory (buffer); i++)
@@ -1223,6 +1332,10 @@ gst_wayland_sink_show_frame (GstVideoSink * vsink, GstBuffer * buffer)
   }
 
 handle_shm:
+  if (!wbuf && self->drm_info.drm_modifier != DRM_FORMAT_MOD_LINEAR &&
+      self->drm_info.drm_modifier != DRM_FORMAT_MOD_INVALID)
+    goto no_modifier;
+
   if (!wbuf && gst_wl_display_check_format_for_shm (self->display,
           &self->render_info)) {
     if (gst_buffer_n_memory (buffer) == 1 && gst_is_fd_memory (mem))
@@ -1323,6 +1436,12 @@ no_wl_buffer:
   {
     GST_ELEMENT_ERROR (self, RESOURCE, FAILED,
         ("buffer %" GST_PTR_FORMAT " cannot have a wl_buffer", buffer), (NULL));
+    ret = GST_FLOW_ERROR;
+    goto done;
+  }
+no_modifier:
+  {
+    GST_ERROR_OBJECT (self, "could not import buffer with modifier");
     ret = GST_FLOW_ERROR;
     goto done;
   }
