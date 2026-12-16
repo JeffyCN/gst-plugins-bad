@@ -109,6 +109,8 @@ struct _GstKMSSink {
   /* reconfigure info if driver doesn't scale */
   GstVideoRectangle pending_rect;
   gboolean reconfigure;
+  guint32 tried_planes[32];
+  guint n_tried_planes;
 
   gboolean is_internal_fd;
   gboolean skip_vsync;
