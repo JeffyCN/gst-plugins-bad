@@ -151,6 +151,19 @@ static void gst_wl_window_set_colorimetry (GstWlWindow * self,
     const GstVideoMasteringDisplayInfo * minfo,
     const GstVideoContentLightLevel * linfo);
 
+void
+gst_wl_window_toplevel_move (GstWlWindow * self,
+    struct wl_seat *seat, uint32_t serial)
+{
+  GstWlWindowPrivate *priv;
+
+  if (!gst_wl_window_is_toplevel (self))
+    return;
+
+  priv = gst_wl_window_get_instance_private (self);
+  xdg_toplevel_move (priv->xdg_toplevel, seat, serial);
+}
+
 static void
 handle_xdg_toplevel_close (void *data, struct xdg_toplevel *xdg_toplevel)
 {
@@ -256,6 +269,8 @@ gst_wl_window_finalize (GObject * gobject)
 {
   GstWlWindow *self = GST_WL_WINDOW (gobject);
   GstWlWindowPrivate *priv = gst_wl_window_get_instance_private (self);
+
+  gst_wl_display_clear_window_input (priv->display, priv->area_surface, self);
 
   gst_wl_display_callback_destroy (priv->display, &priv->frame_callback);
   gst_wl_display_callback_destroy (priv->display, &priv->commit_callback);
@@ -498,6 +513,9 @@ gst_wl_window_new_toplevel_full (GstWlDisplay * display,
 
   self = gst_wl_window_new_internal (display, render_lock);
   priv = gst_wl_window_get_instance_private (self);
+
+  wl_surface_set_user_data (priv->area_surface, self);
+  gst_wl_display_set_touch_surface (display, priv->area_surface);
 
   xdg_wm_base = gst_wl_display_get_xdg_wm_base (display);
   fullscreen_shell = gst_wl_display_get_fullscreen_shell_v1 (display);
