@@ -103,10 +103,13 @@ enum
   PROP_FD,
   PROP_SKIP_VSYNC,
   PROP_FORCE_ASPECT_RATIO,
+  PROP_SYNC_MODE,
   PROP_N,
 };
 
 static GParamSpec *g_properties[PROP_N] = { NULL, };
+
+#define DEFAULT_SYNC_MODE GST_KMS_SYNC_AUTO
 
 enum hdmi_metadata_type
 {
@@ -1483,8 +1486,6 @@ gst_kms_sink_start (GstBaseSink * bsink)
   self->pending_rect = self->render_rect;
   GST_OBJECT_UNLOCK (self);
 
-  self->buffer_id = crtc->buffer_id;
-
   self->mm_width = conn->mmWidth;
   self->mm_height = conn->mmHeight;
 
@@ -1606,6 +1607,8 @@ gst_kms_sink_stop (GstBaseSink * bsink)
     gst_kms_sink_configure_plane_zpos (self, TRUE);
     self->saved_zpos = -1;
   }
+
+  self->buffer_id = 0;
 
   gst_buffer_replace (&self->last_buffer, NULL);
   gst_caps_replace (&self->allowed_caps, NULL);
@@ -2010,7 +2013,7 @@ static gboolean
 gst_kms_sink_sync (GstKMSSink * self)
 {
   gint ret;
-  gboolean waiting;
+  gboolean waiting, pageflip;
   drmEventContext evctxt = {
     .version = DRM_EVENT_CONTEXT_VERSION,
     .page_flip_handler = sync_handler,
@@ -2029,13 +2032,36 @@ gst_kms_sink_sync (GstKMSSink * self)
   else if (self->pipe > 1)
     vbl.request.type |= self->pipe << DRM_VBLANK_HIGH_CRTC_SHIFT;
 
+  if (self->sync_mode == GST_KMS_SYNC_FLIP) {
+    pageflip = TRUE;
+  } else if (self->sync_mode == GST_KMS_SYNC_VBLANK) {
+    pageflip = FALSE;
+  } else if (self->sync_mode == GST_KMS_SYNC_AUTO) {
+    pageflip = self->modesetting_enabled;
+  } else {
+    return TRUE;
+  }
+
   waiting = TRUE;
-  if (!self->has_async_page_flip && !self->modesetting_enabled) {
+  if (!pageflip) {
     ret = drmWaitVBlank (self->fd, &vbl);
     if (ret)
       goto vblank_failed;
   } else {
-    ret = drmModePageFlip (self->fd, self->crtc_id, self->buffer_id,
+    guint32 buffer_id;
+
+    if (self->plane_id == self->primary_plane_id) {
+      buffer_id = self->buffer_id;
+    } else {
+      drmModeCrtc *crtc = drmModeGetCrtc (self->fd, self->crtc_id);
+      if (!crtc)
+        goto pageflip_failed;
+
+      buffer_id = crtc->buffer_id;
+      drmModeFreeCrtc (crtc);
+    }
+
+    ret = drmModePageFlip (self->fd, self->crtc_id, buffer_id,
         DRM_MODE_PAGE_FLIP_EVENT, &waiting);
     if (ret)
       goto pageflip_failed;
@@ -2064,7 +2090,9 @@ pageflip_failed:
   {
     GST_WARNING_OBJECT (self, "drmModePageFlip failed: %s (%d)",
         g_strerror (errno), errno);
-    return FALSE;
+
+    self->sync_mode = GST_KMS_SYNC_VBLANK;
+    return gst_kms_sink_sync (self);
   }
 event_failed:
   {
@@ -2348,11 +2376,6 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
   GST_TRACE_OBJECT (self, "displaying fb %d", fb_id);
 
   GST_OBJECT_LOCK (self);
-  if (self->modesetting_enabled) {
-    self->buffer_id = fb_id;
-    goto sync_frame;
-  }
-
   if ((crop = gst_buffer_get_video_crop_meta (buffer))) {
     GstVideoInfo cropped_vinfo = *vinfo;
 
@@ -2418,9 +2441,12 @@ retry_set_plane:
     goto set_plane_failed;
   }
 
+  self->buffer_id = fb_id;
+
 sync_frame:
   /* Wait for the previous frame to complete redraw */
-  if (!self->skip_vsync && !gst_kms_sink_sync (self)) {
+  if (!self->skip_vsync && self->sync_mode != GST_KMS_SYNC_NONE &&
+      !gst_kms_sink_sync (self)) {
     GST_OBJECT_UNLOCK (self);
     goto bail;
   }
@@ -2627,6 +2653,9 @@ gst_kms_sink_set_property (GObject * object, guint prop_id,
     case PROP_FORCE_ASPECT_RATIO:
       sink->keep_aspect = g_value_get_boolean (value);
       break;
+    case PROP_SYNC_MODE:
+      sink->sync_mode = g_value_get_enum (value);
+      break;
     default:
       if (!gst_video_overlay_set_property (object, PROP_N, prop_id, value))
         G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -2689,6 +2718,9 @@ gst_kms_sink_get_property (GObject * object, guint prop_id,
     case PROP_FORCE_ASPECT_RATIO:
       g_value_set_boolean (value, sink->keep_aspect);
       break;
+    case PROP_SYNC_MODE:
+      g_value_set_enum (value, sink->sync_mode);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -2722,6 +2754,7 @@ gst_kms_sink_init (GstKMSSink * sink)
   sink->can_scale = TRUE;
   sink->force_ignore_aspect = FALSE;
   sink->keep_aspect = TRUE;
+  sink->sync_mode = DEFAULT_SYNC_MODE;
   gst_poll_fd_init (&sink->pollfd);
   sink->poll = gst_poll_new (TRUE);
   gst_video_info_init (&sink->vinfo);
@@ -2731,6 +2764,9 @@ gst_kms_sink_init (GstKMSSink * sink)
   if (gst_kms_env_is_true ("KMSSINK_IGNORE_ASPECT"))
     sink->force_ignore_aspect = TRUE;
 
+  if (gst_kms_env_is_true ("KMSSINK_DISABLE_VSYNC"))
+    sink->skip_vsync = TRUE;
+
   sink->no_infoframe = FALSE;
   sink->has_hdr_info = FALSE;
   sink->has_sent_hdrif = FALSE;
@@ -2739,6 +2775,26 @@ gst_kms_sink_init (GstKMSSink * sink)
   sink->colorimetry = HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
   gst_video_mastering_display_info_init (&sink->hdr_minfo);
   gst_video_content_light_level_init (&sink->hdr_cll);
+}
+
+#define GST_TYPE_KMS_SYNC_MODE (gst_kms_sync_mode_get_type ())
+static GType
+gst_kms_sync_mode_get_type (void)
+{
+  static gsize mode = 0;
+
+  if (g_once_init_enter (&mode)) {
+    static const GEnumValue modes[] = {
+      {GST_KMS_SYNC_AUTO, "Sync with page flip or vblank event", "auto"},
+      {GST_KMS_SYNC_FLIP, "Sync with page flip event", "flip"},
+      {GST_KMS_SYNC_VBLANK, "Sync with vblank event", "vblank"},
+      {GST_KMS_SYNC_NONE, "Ignore syncing", "none"},
+      {0, NULL, NULL}
+    };
+    GType _type = g_enum_register_static ("GstKMSSyncMode", modes);
+    g_once_init_leave (&mode, _type);
+  }
+  return (GType) mode;
 }
 
 static void
@@ -2935,6 +2991,12 @@ gst_kms_sink_class_init (GstKMSSinkClass * klass)
   g_properties[PROP_FORCE_ASPECT_RATIO] =
       g_param_spec_boolean ("force-aspect-ratio", "Force aspect ratio",
       "When enabled, scaling will respect original aspect ratio", TRUE,
+      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+  g_properties[PROP_SYNC_MODE] =
+      g_param_spec_enum ("sync-mode", "Sync mode",
+      "Preferred frame syncing mode",
+      GST_TYPE_KMS_SYNC_MODE, DEFAULT_SYNC_MODE,
       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (gobject_class, PROP_N, g_properties);
