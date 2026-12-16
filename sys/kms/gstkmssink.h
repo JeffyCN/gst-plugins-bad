@@ -109,6 +109,9 @@ struct _GstKMSSink {
   gchar colorimetry;
   GstVideoMasteringDisplayInfo hdr_minfo;
   GstVideoContentLightLevel hdr_cll;
+
+  gboolean keep_aspect;
+  gboolean force_ignore_aspect;
 };
 
 struct _GstKMSSinkClass {

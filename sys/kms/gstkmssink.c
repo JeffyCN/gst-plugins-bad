@@ -102,6 +102,7 @@ enum
   PROP_PLANE_PROPS,
   PROP_FD,
   PROP_SKIP_VSYNC,
+  PROP_FORCE_ASPECT_RATIO,
   PROP_N,
 };
 
@@ -1668,7 +1669,7 @@ gst_kms_sink_calculate_display_ratio (GstKMSSink * self, GstVideoInfo * vinfo,
   video_par_n = GST_VIDEO_INFO_PAR_N (vinfo);
   video_par_d = GST_VIDEO_INFO_PAR_D (vinfo);
 
-  if (self->can_scale) {
+  if (self->can_scale && self->keep_aspect && !self->force_ignore_aspect) {
     gst_video_calculate_device_ratio (self->hdisplay, self->vdisplay,
         self->mm_width, self->mm_height, &dpy_par_n, &dpy_par_d);
   } else {
@@ -2278,6 +2279,8 @@ gst_kms_sink_show_frame (GstVideoSink * vsink, GstBuffer * buf)
 
 retry_set_plane:
   gst_video_sink_center_rect (src, dst, &result, self->can_scale);
+  if (self->can_scale && (!self->keep_aspect || self->force_ignore_aspect))
+    result = dst;
 
   result.x += self->render_rect.x;
   result.y += self->render_rect.y;
@@ -2528,6 +2531,9 @@ gst_kms_sink_set_property (GObject * object, guint prop_id,
     case PROP_SKIP_VSYNC:
       sink->skip_vsync = g_value_get_boolean (value);
       break;
+    case PROP_FORCE_ASPECT_RATIO:
+      sink->keep_aspect = g_value_get_boolean (value);
+      break;
     default:
       if (!gst_video_overlay_set_property (object, PROP_N, prop_id, value))
         G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -2587,6 +2593,9 @@ gst_kms_sink_get_property (GObject * object, guint prop_id,
     case PROP_SKIP_VSYNC:
       g_value_set_boolean (value, sink->skip_vsync);
       break;
+    case PROP_FORCE_ASPECT_RATIO:
+      g_value_set_boolean (value, sink->keep_aspect);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -2618,11 +2627,16 @@ gst_kms_sink_init (GstKMSSink * sink)
   sink->plane_id = -1;
   sink->saved_zpos = -1;
   sink->can_scale = TRUE;
+  sink->force_ignore_aspect = FALSE;
+  sink->keep_aspect = TRUE;
   gst_poll_fd_init (&sink->pollfd);
   sink->poll = gst_poll_new (TRUE);
   gst_video_info_init (&sink->vinfo);
   gst_video_info_dma_drm_init (&sink->vinfo_drm);
   sink->skip_vsync = FALSE;
+
+  if (gst_kms_env_is_true ("KMSSINK_IGNORE_ASPECT"))
+    sink->force_ignore_aspect = TRUE;
 
   sink->no_infoframe = FALSE;
   sink->has_hdr_info = FALSE;
@@ -2824,6 +2838,11 @@ gst_kms_sink_class_init (GstKMSSinkClass * klass)
       "When enabled will not wait internally for vsync. "
       "Should be used for atomic drivers to avoid double vsync.", FALSE,
       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_CONSTRUCT);
+
+  g_properties[PROP_FORCE_ASPECT_RATIO] =
+      g_param_spec_boolean ("force-aspect-ratio", "Force aspect ratio",
+      "When enabled, scaling will respect original aspect ratio", TRUE,
+      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (gobject_class, PROP_N, g_properties);
 
